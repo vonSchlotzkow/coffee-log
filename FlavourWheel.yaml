@@ -1,38 +1,64 @@
 Flavours:
   Spices:
-    Pungent:
-    Pepper:
-    Brown spice:
+    - Black pepper
+    - Cinnamon
+    - Clove
+    - Ginger
+    - Nutmeg
+    - Anise
   Nutty/Cocoa:
-    Nutty:
-    Cocoa:
+    - Almond
+    - Hazelnut
+    - Peanut
+    - Walnut
+    - Cocoa
+    - Chocolate
   Sweet:
-    Brown sugar:
-    Vanilla:
-    Vanillin:
-    Overall sweet:
-    Sweet aromatics:
+    - Brown sugar
+    - Caramel
+    - Honey
+    - Maple syrup
+    - Molasses
+    - Vanilla
   Floral:
-    Black Tea:
-    Floral:
+    - Jasmine
+    - Rose
+    - Lavender
+    - Chamomile
+    - Orange blossom
+    - Black tea
   Fruity:
-    Berry:
-    Dried fruit:
-    Other fruit:
-    Citrus fruit:
+    - Citrus
+    - Berry
+    - Apple or pear
+    - Stone fruit
+    - Tropical fruit
+    - Dried fruit
   Sour/Fermented:
-    Sour:
-    Alcohol/Fermented:
+    - Tart
+    - Wine-like
+    - Fermented fruit
+    - Vinegar-like
+    - Yogurt-like
+    - Alcohol-like
   Green/Vegetative:
-    Olive oil:
-    Raw:
-    Green/Vegetative:
-    Beany:
+    - Grassy
+    - Herbal
+    - Green pepper
+    - Olive
+    - Vegetal
+    - Beany
   Other:
-    Papery/Musty:
-    Chemical:
+    - Earthy
+    - Woody
+    - Papery
+    - Musty
+    - Medicinal
+    - Chemical
   Roasted:
-    Pipe tobacco:
-    Tobacco:
-    Burnt:
-    Cereal:
+    - Cereal
+    - Toasted
+    - Smoky
+    - Tobacco
+    - Burnt
+    - Charred
