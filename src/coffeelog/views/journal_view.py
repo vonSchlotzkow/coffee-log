@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import flet as ft
 
-from coffeelog.db import CoffeeJournalDB
+from coffeelog.db import JournalRepository
 from coffeelog.models import Coffee, TastingWithCoffee
 from coffeelog.views._widgets import (
     context_display_label,
@@ -44,7 +44,12 @@ def _build_tasting_card(
                         ),
                         ft.Text(
                             " · ".join(
-                                part for part in (item.coffee_roaster, format_tasted_at(tasting.tasted_at)) if part
+                                part
+                                for part in (
+                                    item.coffee_roaster,
+                                    format_tasted_at(tasting.tasted_at),
+                                )
+                                if part
                             ),
                             size=12,
                             color=ft.Colors.ON_SURFACE_VARIANT,
@@ -121,7 +126,9 @@ def _build_coffee_card(
                                 controls=[
                                     ft.Text(coffee.name, size=16, weight=ft.FontWeight.W_600),
                                     ft.Text(
-                                        " · ".join(subtitle_parts) if subtitle_parts else "No details added yet",
+                                        " · ".join(subtitle_parts)
+                                        if subtitle_parts
+                                        else "No details added yet",
                                         size=12,
                                         color=ft.Colors.ON_SURFACE_VARIANT,
                                     ),
@@ -170,7 +177,7 @@ def _empty_state(tab: int, on_new_tasting: Callable[[], None]) -> ft.Container:
 
 def build_journal_view(
     page: ft.Page,
-    db: CoffeeJournalDB,
+    db: JournalRepository,
     *,
     selected_tab: int,
     on_tab_change: Callable[[int], None],
@@ -200,7 +207,7 @@ def build_journal_view(
                     _build_coffee_card(coffee, count, on_open_coffee) for coffee, count in coffees
                 )
 
-    def handle_nav_change(e: ft.ControlEvent) -> None:
+    def handle_nav_change(e: ft.Event[ft.NavigationBar]) -> None:
         new_index = int(e.control.selected_index)
         on_tab_change(new_index)
         populate(new_index)

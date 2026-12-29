@@ -7,7 +7,9 @@ import pytest
 from coffeelog.taxonomy import get_flavour_wheel_path, load_taxonomy, slugify
 
 
-def test_bundled_flavour_wheel_resolves_from_other_cwd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_bundled_flavour_wheel_resolves_from_other_cwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.chdir(tmp_path)
     wheel_path = get_flavour_wheel_path()
     assert wheel_path.is_file()

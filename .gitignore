@@ -4,6 +4,19 @@ venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 build/
 dist/
 *.egg-info/
+
+# Flet
+storage/
+
+# Build-generated package metadata and release notes
+src/coffeelog/_version.py
+src/coffeelog/resources/release_notes.json

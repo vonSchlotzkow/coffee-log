@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Callable
 
 import flet as ft
 
@@ -105,16 +106,18 @@ def confirm_dialog(
     title: str,
     message: str,
     confirm_label: str = "Delete",
-    on_confirm: Callable[[], None],
+    on_confirm: Callable[[], Awaitable[None] | None],
 ) -> None:
     """Show a modal confirmation dialog."""
 
-    def handle_cancel(_: ft.ControlEvent) -> None:
+    def handle_cancel(_: object = None) -> None:
         page.pop_dialog()
 
-    def handle_confirm(_: ft.ControlEvent) -> None:
+    async def handle_confirm(_: object = None) -> None:
         page.pop_dialog()
-        on_confirm()
+        result = on_confirm()
+        if inspect.isawaitable(result):
+            await result
 
     dialog = ft.AlertDialog(
         modal=True,

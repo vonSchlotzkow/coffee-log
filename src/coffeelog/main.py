@@ -6,24 +6,45 @@ from urllib.parse import parse_qs, urlsplit
 
 import flet as ft
 
-from coffeelog.db import CoffeeJournalDB
-from coffeelog.storage import AppStorage
+from coffeelog.db import CoffeeJournalDB, JournalRepository
+from coffeelog.storage import AppStorage, PhotoStorage
 from coffeelog.taxonomy import load_taxonomy
+from coffeelog.views._widgets import show_snack
 from coffeelog.views.coffee_detail_view import build_coffee_detail_view
 from coffeelog.views.journal_view import build_journal_view
 from coffeelog.views.tasting_detail_view import build_tasting_detail_view
 from coffeelog.views.tasting_editor_view import build_tasting_editor_view
+from coffeelog.web_store import WebJournalRepository, WebPhotoStorage, is_web_runtime
 
 
-def main(page: ft.Page) -> None:
+async def main(page: ft.Page) -> None:
     """Configure and launch the CoffeeLog Flet application."""
     page.title = "CoffeeLog"
     page.theme = ft.Theme(color_scheme_seed="#6F4E37", use_material3=True)
     page.padding = 0
 
-    storage = AppStorage()
-    storage.ensure_dirs()
-    db = CoffeeJournalDB(storage.db_path)
+    storage: PhotoStorage
+    db: JournalRepository
+    storage_warning: str | None = None
+    if is_web_runtime(page):
+        prefs = ft.SharedPreferences()
+        page.services.append(prefs)
+        web_db = WebJournalRepository(prefs)
+        web_storage = WebPhotoStorage(prefs)
+        loaded_ok = await web_db.load()
+        await web_storage.load(web_db.referenced_photo_paths())
+        if not loaded_ok:
+            storage_warning = (
+                "Saved browser journal data could not be read and was reset for this session."
+            )
+        db = web_db
+        storage = web_storage
+    else:
+        native_storage = AppStorage()
+        native_storage.ensure_dirs()
+        storage = native_storage
+        db = CoffeeJournalDB(native_storage.db_path)
+
     taxonomy = load_taxonomy()
 
     file_picker = ft.FilePicker()
@@ -140,7 +161,15 @@ def main(page: ft.Page) -> None:
     page.on_view_pop = handle_view_pop
 
     render_route()
+    if storage_warning:
+        show_snack(page, storage_warning, is_error=True)
+
+
+def run() -> int:
+    """Launch the CoffeeLog Flet application and return an exit code."""
+    ft.run(main)
+    return 0
 
 
 if __name__ == "__main__":
-    ft.run(main)
+    raise SystemExit(run())

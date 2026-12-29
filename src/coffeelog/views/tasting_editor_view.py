@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import flet as ft
 
-from coffeelog.db import CoffeeJournalDB
+from coffeelog.db import JournalRepository
 from coffeelog.models import (
     BREW_METHODS,
     CONTEXT_LABELS,
@@ -19,15 +20,15 @@ from coffeelog.models import (
     new_id,
     utc_now_iso,
 )
-from coffeelog.storage import AppStorage
+from coffeelog.storage import PhotoStorage, validate_photo_extension
 from coffeelog.taxonomy import FlavourTaxonomy
 from coffeelog.views._widgets import responsive_body, show_snack
 
 
 def build_tasting_editor_view(
     page: ft.Page,
-    db: CoffeeJournalDB,
-    storage: AppStorage,
+    db: JournalRepository,
+    storage: PhotoStorage,
     taxonomy: FlavourTaxonomy,
     file_picker: ft.FilePicker,
     *,
@@ -102,7 +103,7 @@ def build_tasting_editor_view(
         visible=bool(coffees),
     )
 
-    def handle_toggle_coffee(_: ft.ControlEvent) -> None:
+    def handle_toggle_coffee(_: object = None) -> None:
         nonlocal creating_new_coffee
         creating_new_coffee = not creating_new_coffee
         new_coffee_section.visible = creating_new_coffee
@@ -119,14 +120,11 @@ def build_tasting_editor_view(
     context_control = ft.SegmentedButton(
         allow_multiple_selection=False,
         allow_empty_selection=False,
-        selected=selected_context,
-        segments=[
-            ft.Segment(value=ctx, label=CONTEXT_LABELS[ctx])
-            for ctx in CONTEXT_TYPES
-        ],
+        selected={selected_context[0]},
+        segments=[ft.Segment(value=ctx, label=CONTEXT_LABELS[ctx]) for ctx in CONTEXT_TYPES],
     )
 
-    def handle_context_change(e: ft.ControlEvent) -> None:
+    def handle_context_change(e: ft.Event[ft.SegmentedButton]) -> None:
         if e.control.selected:
             selected_context[0] = next(iter(e.control.selected))
 
@@ -206,9 +204,7 @@ def build_tasting_editor_view(
     selected_flavours: dict[tuple[str, str, str], FlavourSelection] = {
         item.identity: item for item in (existing.flavours if existing else ())
     }
-    active_category_key = {
-        "value": taxonomy.categories[0].key if taxonomy.categories else ""
-    }
+    active_category_key = {"value": taxonomy.categories[0].key if taxonomy.categories else ""}
     category_row = ft.Row(wrap=True, spacing=6, run_spacing=6)
     descriptor_row = ft.Row(wrap=True, spacing=6, run_spacing=6)
     selected_summary_text = ft.Text("", size=12, color=ft.Colors.ON_SURFACE_VARIANT)
@@ -243,7 +239,7 @@ def build_tasting_editor_view(
                 ft.Chip(
                     label=desc.label,
                     selected=desc.to_selection().identity in selected_flavours,
-                    on_click=lambda _, sel=desc.to_selection(): _toggle_descriptor(sel),
+                    on_click=lambda _, d=desc: _toggle_descriptor(d.to_selection()),
                 )
                 for desc in current_cat.descriptors
             ]
@@ -268,31 +264,44 @@ def build_tasting_editor_view(
     )
 
     # ------------------------------------------------------------------
-    # Optional photo picker (single image)
+    # Optional photo picker (single image, path- or bytes-backed)
     # ------------------------------------------------------------------
     photo_state: dict[str, object] = {
         "existing_rel_path": existing.photo_rel_path if existing else None,
         "picked_source_path": None,
+        "picked_bytes": None,
+        "picked_filename": None,
         "remove_existing": False,
     }
     photo_preview_container = ft.Column(spacing=8)
 
-    def _current_preview_path() -> Path | None:
-        picked = photo_state["picked_source_path"]
-        if isinstance(picked, str) and picked:
-            return Path(picked)
+    def _current_preview_src() -> bytes | str | None:
+        picked_bytes = photo_state["picked_bytes"]
+        if isinstance(picked_bytes, bytes) and picked_bytes:
+            return picked_bytes
+        picked_path = photo_state["picked_source_path"]
+        if isinstance(picked_path, str) and picked_path:
+            candidate = Path(picked_path)
+            if candidate.is_file():
+                return str(candidate)
         if not photo_state["remove_existing"]:
             rel = photo_state["existing_rel_path"]
             if isinstance(rel, str):
-                return storage.resolve_photo_path(rel)
+                stored_bytes = storage.read_photo_bytes(rel)
+                if stored_bytes is not None:
+                    return stored_bytes
+                resolved = storage.resolve_photo_path(rel)
+                if resolved is not None and resolved.is_file():
+                    return str(resolved)
         return None
 
-    async def handle_pick_photo(_: ft.ControlEvent) -> None:
+    async def handle_pick_photo(_: object = None) -> None:
         try:
             files = await file_picker.pick_files(
                 dialog_title="Select tasting photo",
                 file_type=ft.FilePickerFileType.IMAGE,
                 allow_multiple=False,
+                with_data=True,
             )
         except Exception as exc:
             show_snack(page, f"Could not open photo picker: {exc}", is_error=True)
@@ -300,41 +309,62 @@ def build_tasting_editor_view(
         if not files:
             return
         picked_file = files[0]
-        if not picked_file.path:
+        if picked_file.bytes is not None:
+            filename = picked_file.name or "photo.jpg"
+            try:
+                validate_photo_extension(filename)
+                validate_size = getattr(storage, "validate_photo_size", None)
+                if callable(validate_size):
+                    validate_size(picked_file.bytes)
+                elif not picked_file.bytes:
+                    raise ValueError("Selected photo is empty.")
+            except ValueError as exc:
+                show_snack(page, str(exc), is_error=True)
+                return
+            photo_state["picked_bytes"] = picked_file.bytes
+            photo_state["picked_filename"] = filename
+            photo_state["picked_source_path"] = None
+            photo_state["remove_existing"] = False
+        elif picked_file.path:
+            photo_state["picked_source_path"] = picked_file.path
+            photo_state["picked_bytes"] = None
+            photo_state["picked_filename"] = None
+            photo_state["remove_existing"] = False
+        else:
             show_snack(
                 page,
-                "Selected photo path is unavailable on this platform.",
+                "Selected photo data is unavailable on this platform.",
                 is_error=True,
             )
             return
-        photo_state["picked_source_path"] = picked_file.path
-        photo_state["remove_existing"] = False
         _render_photo_preview()
         page.update()
 
-    def handle_remove_photo(_: ft.ControlEvent) -> None:
+    def handle_remove_photo(_: object = None) -> None:
         photo_state["picked_source_path"] = None
+        photo_state["picked_bytes"] = None
+        photo_state["picked_filename"] = None
         photo_state["remove_existing"] = True
         _render_photo_preview()
         page.update()
 
     def _render_photo_preview() -> None:
-        preview_path = _current_preview_path()
+        preview_src = _current_preview_src()
         buttons: list[ft.Control] = [
             ft.OutlinedButton(
-                content="Choose photo" if preview_path is None else "Replace photo",
+                content="Choose photo" if preview_src is None else "Replace photo",
                 icon=ft.Icons.ADD_A_PHOTO,
                 on_click=handle_pick_photo,
             )
         ]
         controls: list[ft.Control] = []
-        if preview_path is not None and preview_path.is_file():
+        if preview_src is not None:
             controls.append(
                 ft.Container(
                     border_radius=ft.BorderRadius.all(12),
                     clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                     content=ft.Image(
-                        src=str(preview_path),
+                        src=preview_src,
                         height=200,
                         fit=ft.BoxFit.COVER,
                         error_content=ft.Container(
@@ -361,10 +391,15 @@ def build_tasting_editor_view(
     # ------------------------------------------------------------------
     # Save handler
     # ------------------------------------------------------------------
-    def handle_save(_: ft.ControlEvent) -> None:
+    async def handle_save(_: object = None) -> None:
         target_tasting_id = existing.id if existing else new_id()
         created_coffee: Coffee | None = None
         copied_photo_rel_path: str | None = None
+        previous_photo_rel = existing.photo_rel_path if existing else None
+        previous_photo_bytes = (
+            storage.read_photo_bytes(previous_photo_rel) if previous_photo_rel else None
+        )
+        tasting_mutated = False
 
         try:
             if creating_new_coffee:
@@ -382,10 +417,22 @@ def build_tasting_editor_view(
                     raise ValueError("Please select a coffee or add a new one.")
                 coffee_id = coffee_dropdown.value
 
+            picked_bytes = photo_state["picked_bytes"]
+            picked_filename = photo_state["picked_filename"]
             picked_source = photo_state["picked_source_path"]
-            if isinstance(picked_source, str) and picked_source:
-                copied_photo_rel_path = storage.save_photo(picked_source, target_tasting_id)
+            if isinstance(picked_bytes, bytes) and picked_bytes:
+                filename = picked_filename if isinstance(picked_filename, str) else "photo.jpg"
+                copied_photo_rel_path = storage.save_photo_bytes(
+                    picked_bytes, filename, target_tasting_id
+                )
+                await storage.persist_photo(copied_photo_rel_path, picked_bytes)
                 photo_rel_path: str | None = copied_photo_rel_path
+            elif isinstance(picked_source, str) and picked_source:
+                copied_photo_rel_path = storage.save_photo(picked_source, target_tasting_id)
+                saved_bytes = storage.read_photo_bytes(copied_photo_rel_path)
+                if saved_bytes is not None:
+                    await storage.persist_photo(copied_photo_rel_path, saved_bytes)
+                photo_rel_path = copied_photo_rel_path
             elif photo_state["remove_existing"]:
                 photo_rel_path = None
             else:
@@ -408,20 +455,44 @@ def build_tasting_editor_view(
                 created_at=existing.created_at if existing else now,
             )
 
+            removed_photo: str | None = None
             if existing is not None:
-                _, removed_photo = db.update_tasting(entry)
-                if removed_photo:
-                    storage.delete_photo(removed_photo)
-                show_snack(page, "Tasting updated")
+                _updated, removed_photo = db.update_tasting(entry)
+                tasting_mutated = True
             else:
                 db.create_tasting(entry)
-                show_snack(page, "Tasting saved")
+                tasting_mutated = True
+
+            await db.persist()
+
+            if removed_photo:
+                storage.delete_photo(removed_photo)
+                await storage.remove_persisted_photos([removed_photo])
+
+            show_snack(page, "Tasting updated" if existing is not None else "Tasting saved")
 
         except (ValueError, FileNotFoundError, OSError) as exc:
-            if copied_photo_rel_path and (
-                existing is None or copied_photo_rel_path != existing.photo_rel_path
-            ):
-                storage.delete_photo(copied_photo_rel_path)
+            if tasting_mutated:
+                if existing is not None:
+                    db.update_tasting(existing)
+                else:
+                    db.delete_tasting(target_tasting_id)
+            if copied_photo_rel_path:
+                if (
+                    previous_photo_rel is not None
+                    and previous_photo_rel == copied_photo_rel_path
+                    and previous_photo_bytes is not None
+                ):
+                    storage.save_photo_bytes(
+                        previous_photo_bytes,
+                        Path(previous_photo_rel).name,
+                        target_tasting_id,
+                    )
+                    with contextlib.suppress(OSError):
+                        await storage.persist_photo(previous_photo_rel, previous_photo_bytes)
+                else:
+                    storage.delete_photo(copied_photo_rel_path)
+                    await storage.remove_persisted_photos([copied_photo_rel_path])
             if created_coffee is not None:
                 db.delete_coffee(created_coffee.id)
             show_snack(page, str(exc), is_error=True)

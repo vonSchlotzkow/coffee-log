@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import flet as ft
 
-from coffeelog.db import CoffeeJournalDB
+from coffeelog.db import JournalRepository
 from coffeelog.models import ROAST_LEVELS, Coffee, TastingEntry
-from coffeelog.storage import AppStorage
+from coffeelog.storage import PhotoStorage
 from coffeelog.views._widgets import (
     confirm_dialog,
     context_display_label,
@@ -23,7 +23,7 @@ from coffeelog.views._widgets import (
 
 def _open_edit_coffee_dialog(
     page: ft.Page,
-    db: CoffeeJournalDB,
+    db: JournalRepository,
     coffee: Coffee,
     on_saved: Callable[[], None],
 ) -> None:
@@ -44,7 +44,7 @@ def _open_edit_coffee_dialog(
         max_lines=4,
     )
 
-    def handle_save(_: ft.ControlEvent) -> None:
+    async def handle_save(_: object = None) -> None:
         try:
             updated = Coffee(
                 id=coffee.id,
@@ -57,7 +57,10 @@ def _open_edit_coffee_dialog(
                 created_at=coffee.created_at,
             )
             db.update_coffee(updated)
-        except ValueError as exc:
+            await db.persist()
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, OSError):
+                db.update_coffee(coffee)
             show_snack(page, str(exc), is_error=True)
             return
         page.pop_dialog()
@@ -121,9 +124,7 @@ def _build_entry_card(
         ft.Text(format_tasted_at(entry.tasted_at), size=12, color=ft.Colors.ON_SURFACE_VARIANT),
     ]
     if entry.prep_notes:
-        controls.append(
-            ft.Text(entry.prep_notes, size=13, color=ft.Colors.ON_SURFACE_VARIANT)
-        )
+        controls.append(ft.Text(entry.prep_notes, size=13, color=ft.Colors.ON_SURFACE_VARIANT))
     if entry.flavours:
         controls.append(flavour_badges(entry.flavours))
     if entry.impressions:
@@ -149,8 +150,8 @@ def _build_entry_card(
 
 def build_coffee_detail_view(
     page: ft.Page,
-    db: CoffeeJournalDB,
-    storage: AppStorage,
+    db: JournalRepository,
+    storage: PhotoStorage,
     coffee_id: str,
     *,
     on_back: Callable[[], None],
@@ -170,7 +171,9 @@ def build_coffee_detail_view(
                         spacing=12,
                         controls=[
                             ft.Text("This coffee no longer exists."),
-                            ft.OutlinedButton(content="Back to journal", on_click=lambda _: on_back()),
+                            ft.OutlinedButton(
+                                content="Back to journal", on_click=lambda _: on_back()
+                            ),
                         ],
                     )
                 )
@@ -179,13 +182,19 @@ def build_coffee_detail_view(
 
     tastings = db.list_tastings_for_coffee(coffee.id)
 
-    def handle_delete() -> None:
+    async def handle_delete() -> None:
         removed_photos = db.delete_coffee(coffee.id)
+        try:
+            await db.persist()
+        except OSError as exc:
+            show_snack(page, str(exc), is_error=True)
+            return
         storage.cleanup_photos(removed_photos)
+        await storage.remove_persisted_photos(removed_photos)
         show_snack(page, f"Deleted {coffee.name}")
         on_back()
 
-    def confirm_delete(_: ft.ControlEvent) -> None:
+    def confirm_delete(_: object = None) -> None:
         tasting_word = "tasting" if len(tastings) == 1 else "tastings"
         confirm_dialog(
             page,

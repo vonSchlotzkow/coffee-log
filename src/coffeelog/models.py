@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 CONTEXT_TYPES: tuple[str, ...] = ("home", "cafe", "other")
@@ -40,7 +40,7 @@ def new_id() -> str:
 
 def utc_now_iso() -> str:
     """Return the current UTC timestamp as an ISO-8601 string."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _clean_optional(value: str | None) -> str | None:
@@ -71,9 +71,7 @@ class FlavourSelection:
         object.__setattr__(
             self, "taxonomy_version", _clean_required(self.taxonomy_version, "taxonomy_version")
         )
-        object.__setattr__(
-            self, "category_key", _clean_required(self.category_key, "category_key")
-        )
+        object.__setattr__(self, "category_key", _clean_required(self.category_key, "category_key"))
         object.__setattr__(
             self, "descriptor_key", _clean_required(self.descriptor_key, "descriptor_key")
         )

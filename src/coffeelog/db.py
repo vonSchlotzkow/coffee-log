@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import sqlite3
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-import sqlite3
+from typing import Protocol, runtime_checkable
 
 from coffeelog.models import (
     Coffee,
@@ -108,6 +109,26 @@ def _row_to_tasting(row: sqlite3.Row, flavours: tuple[FlavourSelection, ...]) ->
     )
 
 
+@runtime_checkable
+class JournalRepository(Protocol):
+    """Repository contract implemented by native SQLite and static-web stores."""
+
+    def create_coffee(self, coffee: Coffee) -> Coffee: ...
+    def get_coffee(self, coffee_id: str) -> Coffee | None: ...
+    def list_coffees(self) -> list[Coffee]: ...
+    def list_coffees_with_counts(self) -> list[tuple[Coffee, int]]: ...
+    def update_coffee(self, coffee: Coffee) -> Coffee: ...
+    def delete_coffee(self, coffee_id: str) -> list[str]: ...
+    def create_tasting(self, entry: TastingEntry) -> TastingEntry: ...
+    def get_tasting(self, tasting_id: str) -> TastingEntry | None: ...
+    def list_tastings_for_coffee(self, coffee_id: str) -> list[TastingEntry]: ...
+    def list_recent_tastings(self, limit: int | None = None) -> list[TastingWithCoffee]: ...
+    def update_tasting(self, entry: TastingEntry) -> tuple[TastingEntry, str | None]: ...
+    def delete_tasting(self, tasting_id: str) -> str | None: ...
+    def list_place_labels(self) -> list[str]: ...
+    async def persist(self) -> None: ...
+
+
 class CoffeeJournalDB:
     """Repository wrapping local SQLite persistence for coffees and tasting entries."""
 
@@ -117,7 +138,7 @@ class CoffeeJournalDB:
         self.init_schema()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self) -> Generator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
@@ -422,3 +443,7 @@ class CoffeeJournalDB:
                 """
             ).fetchall()
             return [row["place_label"] for row in rows]
+
+    async def persist(self) -> None:
+        """No-op for native SQLite because mutations commit directly to disk."""
+        return None

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import flet as ft
 
@@ -13,6 +15,7 @@ from coffeelog.views.coffee_detail_view import build_coffee_detail_view
 from coffeelog.views.journal_view import build_journal_view
 from coffeelog.views.tasting_detail_view import build_tasting_detail_view
 from coffeelog.views.tasting_editor_view import build_tasting_editor_view
+from coffeelog.web_store import WebJournalRepository, WebPhotoStorage
 
 
 def _make_fake_page() -> MagicMock:
@@ -227,9 +230,9 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
 
     # Walk controls to locate inputs inside the editor view
     text_fields: dict[str, ft.TextField] = {}
-    buttons: dict[str, ft.Control] = {}
+    buttons: dict[str, Any] = {}
 
-    def walk(control: ft.Control) -> None:
+    def walk(control: ft.BaseControl) -> None:
         if isinstance(control, ft.TextField) and control.label:
             text_fields[str(control.label)] = control
         if isinstance(control, (ft.FilledButton, ft.TextButton, ft.OutlinedButton)) and isinstance(
@@ -240,9 +243,9 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
             child = getattr(control, attr, None)
             if isinstance(child, list):
                 for item in child:
-                    if isinstance(item, ft.Control):
+                    if isinstance(item, ft.BaseControl):
                         walk(item)
-            elif isinstance(child, ft.Control):
+            elif isinstance(child, ft.BaseControl):
                 walk(child)
 
     for ctrl in editor.controls:
@@ -253,7 +256,7 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
     text_fields["Preparation notes"].value = "15g / 250g V60"
     text_fields["Impressions"].value = "Crisp citrus finish"
 
-    buttons["Save tasting"].on_click(MagicMock())
+    asyncio.run(buttons["Save tasting"].on_click(MagicMock()))
 
     assert len(saved_ids) == 1
     first_entry = db.get_tasting(saved_ids[0])
@@ -301,3 +304,154 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
     assert storage.delete_photo(removed) is True
     assert not resolved.exists()
     assert reopened_db.get_tasting(first_entry.id) is not None
+
+
+class _MemoryPrefs:
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+
+    async def get(self, key: str) -> Any:
+        return self.data.get(key)
+
+    async def set(self, key: str, value: Any) -> bool:
+        self.data[key] = value
+        return True
+
+    async def remove(self, key: str) -> bool:
+        return self.data.pop(key, None) is not None
+
+    async def get_keys(self, key_prefix: str) -> list[str]:
+        return [key for key in self.data if key.startswith(key_prefix)]
+
+
+def _collect_controls(
+    root: ft.View,
+) -> tuple[dict[str, ft.TextField], dict[str, Any], list[ft.Image]]:
+    text_fields: dict[str, ft.TextField] = {}
+    buttons: dict[str, Any] = {}
+    images: list[ft.Image] = []
+
+    def walk(control: ft.BaseControl) -> None:
+        if isinstance(control, ft.TextField) and control.label:
+            text_fields[str(control.label)] = control
+        if isinstance(control, (ft.FilledButton, ft.TextButton, ft.OutlinedButton)) and isinstance(
+            control.content, str
+        ):
+            buttons[control.content] = control
+        if isinstance(control, ft.Image):
+            images.append(control)
+        for attr in ("content", "controls"):
+            child = getattr(control, attr, None)
+            if isinstance(child, list):
+                for item in child:
+                    if isinstance(item, ft.BaseControl):
+                        walk(item)
+            elif isinstance(child, ft.BaseControl):
+                walk(child)
+
+    for ctrl in root.controls:
+        walk(ctrl)
+    return text_fields, buttons, images
+
+
+def test_web_views_pick_bytes_photo_save_and_render_after_reload() -> None:
+    async def _run() -> None:
+        prefs = _MemoryPrefs()
+        db = WebJournalRepository(prefs)
+        storage = WebPhotoStorage(prefs)
+        await db.load()
+        await storage.load()
+
+        taxonomy = load_taxonomy()
+        page = _make_fake_page()
+        picker = MagicMock(spec=ft.FilePicker)
+        photo_bytes = b"\x89PNG\r\nweb-photo-bytes"
+        picker.pick_files = AsyncMock(
+            return_value=[
+                ft.FilePickerFile(
+                    id=1,
+                    name="latte.png",
+                    size=len(photo_bytes),
+                    path=None,
+                    bytes=photo_bytes,
+                )
+            ]
+        )
+
+        saved_ids: list[str] = []
+        editor = build_tasting_editor_view(
+            page,
+            db,
+            storage,
+            taxonomy,
+            picker,
+            route="/tastings/new",
+            on_saved=saved_ids.append,
+            on_cancel=lambda: None,
+        )
+        text_fields, buttons, _ = _collect_controls(editor)
+        text_fields["Coffee name *"].value = "Gesha Village"
+        text_fields["Place label *"].value = "Cafe Central"
+
+        # Pick photo with bytes only (path=None as on web)
+        await buttons["Choose photo"].on_click(MagicMock())
+        picker.pick_files.assert_awaited_once()
+        _, kwargs = picker.pick_files.call_args
+        assert kwargs.get("with_data") is True
+
+        # Editor preview renders bytes directly
+        _, _, editor_images = _collect_controls(editor)
+        assert len(editor_images) == 1
+        assert editor_images[0].src == photo_bytes
+
+        # Save tasting and verify persistence across simulated browser reload
+        await buttons["Save tasting"].on_click(MagicMock())
+        assert len(saved_ids) == 1
+
+        reloaded_db = WebJournalRepository(prefs)
+        reloaded_storage = WebPhotoStorage(prefs)
+        assert await reloaded_db.load() is True
+        await reloaded_storage.load(reloaded_db.referenced_photo_paths())
+
+        detail = build_tasting_detail_view(
+            page,
+            reloaded_db,
+            reloaded_storage,
+            saved_ids[0],
+            on_back=lambda: None,
+            on_open_coffee=lambda _: None,
+            on_edit=lambda _: None,
+        )
+        _, _, detail_images = _collect_controls(detail)
+        assert len(detail_images) == 1
+        assert detail_images[0].src == photo_bytes
+
+        # Journal and coffee detail views build cleanly on web stores
+        coffee = reloaded_db.list_coffees()[0]
+        assert isinstance(
+            build_journal_view(
+                page,
+                reloaded_db,
+                selected_tab=0,
+                on_tab_change=lambda _: None,
+                on_open_tasting=lambda _: None,
+                on_open_coffee=lambda _: None,
+                on_new_tasting=lambda: None,
+            ),
+            ft.View,
+        )
+        assert isinstance(
+            build_coffee_detail_view(
+                page,
+                reloaded_db,
+                reloaded_storage,
+                coffee.id,
+                on_back=lambda: None,
+                on_refresh=lambda: None,
+                on_open_tasting=lambda _: None,
+                on_log_tasting=lambda _: None,
+            ),
+            ft.View,
+        )
+
+    asyncio.run(_run())

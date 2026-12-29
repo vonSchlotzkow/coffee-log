@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -135,7 +135,9 @@ def test_update_and_delete_return_orphaned_photo_paths(tmp_path: Path) -> None:
     entry.flavours = (honey,)
     _, removed = db.update_tasting(entry)
     assert removed is None
-    assert db.get_tasting(entry.id).flavours == (honey,)  # type: ignore[union-attr]
+    saved_tasting = db.get_tasting(entry.id)
+    assert saved_tasting is not None
+    assert saved_tasting.flavours == (honey,)
 
     # Replacing photo reports previous relative path
     entry.photo_rel_path = "photos/t1.png"

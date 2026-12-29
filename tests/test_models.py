@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any, cast
+
 import pytest
 
 from coffeelog.models import Coffee, FlavourSelection, TastingEntry
@@ -43,7 +45,7 @@ def test_tasting_rejects_invalid_rating(bad_rating: object) -> None:
             coffee_id="c1",
             place_label="Home",
             context_type="home",
-            rating=bad_rating,  # type: ignore[arg-type]
+            rating=cast(Any, bad_rating),
         )
 
 
