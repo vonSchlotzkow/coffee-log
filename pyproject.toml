@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "coffeelog"
+version = "0.1.0"
+description = "Cross-platform personal coffee tasting journal built with Flet"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "flet",
+    "pyyaml",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/coffeelog"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.flet]
+org = "com.coffeelog"
+product = "CoffeeLog"
+description = "Personal coffee tasting journal"
+
+[tool.flet.app]
+path = "src/coffeelog"
+module = "main"

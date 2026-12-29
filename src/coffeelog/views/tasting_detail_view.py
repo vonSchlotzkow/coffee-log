@@ -1,0 +1,235 @@
+"""Read-only detail view for a single tasting entry."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+import flet as ft
+
+from coffeelog.db import CoffeeJournalDB
+from coffeelog.storage import AppStorage
+from coffeelog.views._widgets import (
+    confirm_dialog,
+    context_display_label,
+    context_icon,
+    flavour_badges,
+    format_tasted_at,
+    rating_stars,
+    responsive_body,
+    show_snack,
+)
+
+
+def build_tasting_detail_view(
+    page: ft.Page,
+    db: CoffeeJournalDB,
+    storage: AppStorage,
+    tasting_id: str,
+    *,
+    on_back: Callable[[], None],
+    on_open_coffee: Callable[[str], None],
+    on_edit: Callable[[str], None],
+) -> ft.View:
+    """Build the read-only tasting entry detail view."""
+    entry = db.get_tasting(tasting_id)
+    if entry is None:
+        return ft.View(
+            route=f"/tastings/{tasting_id}",
+            appbar=ft.AppBar(title=ft.Text("Tasting not found")),
+            controls=[
+                responsive_body(
+                    ft.Column(
+                        spacing=12,
+                        controls=[
+                            ft.Text("This tasting entry no longer exists."),
+                            ft.OutlinedButton(content="Back to journal", on_click=lambda _: on_back()),
+                        ],
+                    )
+                )
+            ],
+        )
+
+    coffee = db.get_coffee(entry.coffee_id)
+    coffee_name = coffee.name if coffee else "Unknown coffee"
+
+    def handle_delete() -> None:
+        removed_photo = db.delete_tasting(entry.id)
+        if removed_photo:
+            storage.delete_photo(removed_photo)
+        show_snack(page, "Tasting deleted")
+        on_back()
+
+    def confirm_delete(_: ft.ControlEvent) -> None:
+        confirm_dialog(
+            page,
+            title="Delete tasting?",
+            message="This tasting entry and any attached photo will be permanently removed.",
+            on_confirm=handle_delete,
+        )
+
+    body_controls: list[ft.Control] = [
+        ft.Card(
+            content=ft.Container(
+                padding=ft.Padding.all(16),
+                content=ft.Column(
+                    spacing=10,
+                    controls=[
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.TextButton(
+                                    content=coffee_name,
+                                    icon=ft.Icons.COFFEE,
+                                    on_click=lambda _: on_open_coffee(entry.coffee_id),
+                                ),
+                                rating_stars(entry.rating, size=20),
+                            ],
+                        ),
+                        ft.Text(
+                            format_tasted_at(entry.tasted_at),
+                            size=12,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                        ft.Row(
+                            spacing=6,
+                            controls=[
+                                ft.Icon(context_icon(entry.context_type), size=16, color=ft.Colors.PRIMARY),
+                                ft.Text(
+                                    " · ".join(
+                                        part
+                                        for part in (
+                                            context_display_label(entry.context_type),
+                                            entry.brew_method,
+                                        )
+                                        if part
+                                    ),
+                                    size=14,
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                            ],
+                        ),
+                        ft.Row(
+                            spacing=6,
+                            controls=[
+                                ft.Icon(ft.Icons.PLACE, size=16, color=ft.Colors.ON_SURFACE_VARIANT),
+                                ft.Text(entry.place_label, size=14),
+                            ],
+                        ),
+                        *(
+                            [
+                                ft.Divider(height=1),
+                                ft.Text(
+                                    "Preparation",
+                                    size=12,
+                                    color=ft.Colors.ON_SURFACE_VARIANT,
+                                ),
+                                ft.Text(entry.prep_notes, size=14),
+                            ]
+                            if entry.prep_notes
+                            else []
+                        ),
+                    ],
+                ),
+            )
+        ),
+    ]
+
+    if entry.flavours:
+        body_controls.append(
+            ft.Card(
+                content=ft.Container(
+                    padding=ft.Padding.all(16),
+                    content=ft.Column(
+                        spacing=8,
+                        controls=[
+                            ft.Text("Flavour notes", size=14, weight=ft.FontWeight.W_600),
+                            flavour_badges(entry.flavours),
+                        ],
+                    ),
+                )
+            )
+        )
+
+    if entry.impressions:
+        body_controls.append(
+            ft.Card(
+                content=ft.Container(
+                    padding=ft.Padding.all(16),
+                    content=ft.Column(
+                        spacing=8,
+                        controls=[
+                            ft.Text("Impressions", size=14, weight=ft.FontWeight.W_600),
+                            ft.Text(entry.impressions, size=14),
+                        ],
+                    ),
+                )
+            )
+        )
+
+    if entry.photo_rel_path:
+        photo_path = storage.resolve_photo_path(entry.photo_rel_path)
+        if photo_path is not None and photo_path.is_file():
+            photo_content: ft.Control = ft.Image(
+                src=str(photo_path),
+                fit=ft.BoxFit.COVER,
+                border_radius=ft.BorderRadius.all(12),
+                error_content=ft.Container(
+                    height=140,
+                    alignment=ft.Alignment.CENTER,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                    content=ft.Column(
+                        tight=True,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=4,
+                        controls=[
+                            ft.Icon(ft.Icons.BROKEN_IMAGE, color=ft.Colors.ON_SURFACE_VARIANT),
+                            ft.Text("Photo could not be displayed.", size=12),
+                        ],
+                    ),
+                ),
+            )
+        else:
+            photo_content = ft.Container(
+                padding=ft.Padding.all(16),
+                alignment=ft.Alignment.CENTER,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                border_radius=ft.BorderRadius.all(12),
+                content=ft.Row(
+                    spacing=8,
+                    tight=True,
+                    controls=[
+                        ft.Icon(ft.Icons.BROKEN_IMAGE, color=ft.Colors.ON_SURFACE_VARIANT),
+                        ft.Text("Photo file is missing from local storage.", size=13),
+                    ],
+                ),
+            )
+        body_controls.append(
+            ft.Card(
+                content=ft.Container(
+                    padding=ft.Padding.all(12),
+                    content=photo_content,
+                )
+            )
+        )
+
+    return ft.View(
+        route=f"/tastings/{entry.id}",
+        scroll=ft.ScrollMode.AUTO,
+        appbar=ft.AppBar(
+            title=ft.Text(coffee_name),
+            actions=[
+                ft.IconButton(
+                    icon=ft.Icons.EDIT,
+                    tooltip="Edit tasting",
+                    on_click=lambda _: on_edit(entry.id),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.DELETE_OUTLINE,
+                    tooltip="Delete tasting",
+                    on_click=confirm_delete,
+                ),
+            ],
+        ),
+        controls=[responsive_body(ft.Column(spacing=12, controls=body_controls))],
+    )
