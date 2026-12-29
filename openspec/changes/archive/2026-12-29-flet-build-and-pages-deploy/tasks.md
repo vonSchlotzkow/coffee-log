@@ -30,7 +30,7 @@
 
 - [x] 5.1 Run the full test and lint suites (`uv run pytest`, `uv run nox -s lint`) and verify zero failures or type/lint errors.
 - [x] 5.2 Run a two-stage Python package build (`uv run nox -s build`, plus verifying wheel build from extracted `sdist` outside git) and inspect both archives to confirm `coffeelog/_version.py`, `coffeelog/resources/release_notes.json`, and `coffeelog/assets/FlavourWheel.yaml` are bundled and runtime metadata omits `reno` and `reno-structured-output`.
-- [ ] 5.3 Run `uv run nox -s build_web -- --base-url coffee-log`, inspect `build/web/app/app.zip` (or packaged bundle) to verify `coffeelog/_version.py` and `coffeelog/resources/release_notes.json` are present while `tests/`, `openspec/`, and `releasenotes/` are excluded, and verify the app loads and persists a coffee, tasting, and photo across a page reload when served locally with `python -m http.server --directory build/web`.
+- [x] 5.3 Run `uv run nox -s build_web -- --base-url coffee-log`, inspect `build/web/app/app.zip` (or packaged bundle) to verify `coffeelog/_version.py` and `coffeelog/resources/release_notes.json` are present while `tests/`, `openspec/`, and `releasenotes/` are excluded, and verify the app loads and persists a coffee, tasting, and photo across a page reload when served locally with `python -m http.server --directory build/web`.
 
 ## Workflow follow-up
 
