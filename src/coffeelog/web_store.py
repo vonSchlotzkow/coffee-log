@@ -172,7 +172,9 @@ class WebJournalRepository:
             if not isinstance(parsed, dict):
                 raise ValueError("Root journal payload must be a JSON object.")
             if parsed.get("schema_version") != WEB_SCHEMA_VERSION:
-                raise ValueError(f"Unsupported journal schema_version: {parsed.get('schema_version')!r}")
+                raise ValueError(
+                    f"Unsupported journal schema_version: {parsed.get('schema_version')!r}"
+                )
 
             raw_coffees = parsed.get("coffees")
             raw_tastings = parsed.get("tastings")
@@ -188,7 +190,9 @@ class WebJournalRepository:
             for item in raw_tastings:
                 tasting = _tasting_from_dict(item)
                 if tasting.coffee_id not in coffees:
-                    raise ValueError(f"Orphan tasting references missing coffee: {tasting.coffee_id}")
+                    raise ValueError(
+                        f"Orphan tasting references missing coffee: {tasting.coffee_id}"
+                    )
                 tastings[tasting.id] = tasting
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             self._coffees.clear()
@@ -201,11 +205,7 @@ class WebJournalRepository:
 
     def referenced_photo_paths(self) -> list[str]:
         """Return all non-empty photo relative paths currently referenced by tastings."""
-        return [
-            entry.photo_rel_path
-            for entry in self._tastings.values()
-            if entry.photo_rel_path
-        ]
+        return [entry.photo_rel_path for entry in self._tastings.values() if entry.photo_rel_path]
 
     async def persist(self) -> None:
         """Persist the full journal snapshot to browser storage under a lock."""
@@ -221,9 +221,7 @@ class WebJournalRepository:
             try:
                 ok = await self._prefs.set(self._storage_key, payload)
             except Exception as exc:
-                raise OSError(
-                    f"Could not save journal to browser storage: {exc}"
-                ) from exc
+                raise OSError(f"Could not save journal to browser storage: {exc}") from exc
             if ok is False:
                 raise OSError("Browser storage rejected saving the journal payload.")
 
