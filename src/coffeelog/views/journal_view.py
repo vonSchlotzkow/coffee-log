@@ -8,6 +8,7 @@ import flet as ft
 
 from coffeelog.db import JournalRepository
 from coffeelog.models import Coffee, TastingWithCoffee
+from coffeelog.release_notes import ReleaseNotes
 from coffeelog.views._widgets import (
     context_display_label,
     context_icon,
@@ -15,6 +16,10 @@ from coffeelog.views._widgets import (
     format_tasted_at,
     rating_stars,
     responsive_body,
+)
+from coffeelog.views.release_notes_dialog import (
+    build_release_notes_actions,
+    is_compact_width,
 )
 
 
@@ -184,6 +189,9 @@ def build_journal_view(
     on_open_tasting: Callable[[str], None],
     on_open_coffee: Callable[[str], None],
     on_new_tasting: Callable[[], None],
+    version: str | None = None,
+    release_notes: ReleaseNotes | None = None,
+    on_open_release_notes: Callable[[], None] | None = None,
 ) -> ft.View:
     """Build the home journal view with Tastings and Coffees tabs."""
     body_column = ft.Column(spacing=10, expand=False)
@@ -215,12 +223,22 @@ def build_journal_view(
 
     populate(selected_tab)
 
+    appbar_actions: list[ft.Control] | None = None
+    if on_open_release_notes is not None:
+        appbar_actions = build_release_notes_actions(
+            version or "dev",
+            release_notes if release_notes is not None else ReleaseNotes(available=False),
+            is_compact=is_compact_width(page.width),
+            on_open=lambda _: on_open_release_notes(),
+        )
+
     return ft.View(
         route="/",
         scroll=ft.ScrollMode.AUTO,
         appbar=ft.AppBar(
             title=ft.Text("CoffeeLog"),
             center_title=False,
+            actions=appbar_actions,
         ),
         floating_action_button=ft.FloatingActionButton(
             content="Log tasting",

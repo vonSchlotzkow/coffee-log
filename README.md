@@ -103,6 +103,18 @@ uv run --group build flet build ipa --permissions photo_library
 
 Do not request `location` permission; place labels are entered or selected manually.
 
+## Release Notes
+
+- **In-app viewer**: CoffeeLog shows the running version (and an amber `in-work` badge when unreleased changes are bundled) in the home header. On desktop/wide screens click `v<version>`, and on narrow/mobile screens tap the info / new-releases icon button to open the scrollable release-notes dialog.
+- **Authoring notes**: Add a new Reno release note for user-visible changes:
+
+```bash
+uv run reno new <short-slug>
+uv run reno lint
+```
+
+  Reno reads committed git history, so newly added YAML notes under `releasenotes/notes/` are included in `src/coffeelog/resources/release_notes.json` on the next package or static web build after committing.
+
 ## Repository Notes
 
 - `FlavourWheel.yaml` is the source taxonomy (9 categories x 6 descriptors, bundled into `src/coffeelog/assets/FlavourWheel.yaml` for packaged builds).
