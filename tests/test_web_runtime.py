@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from coffeelog.models import Coffee, FlavourSelection, Origin, Roaster, TastingEntry
+from coffeelog.models import Coffee, FlavourSelection, Origin, Preparation, Roaster, TastingEntry
 from coffeelog.web_store import (
     JOURNAL_STORAGE_KEY,
     PHOTO_STORAGE_PREFIX,
@@ -320,5 +320,126 @@ def test_web_photo_and_logo_storage_persists_replaces_removes_and_handles_quota(
         check_journal = WebJournalRepository(quota_prefs)
         assert await check_journal.load() is True
         assert [c.name for c in check_journal.list_coffees()] == ["Saved Bean"]
+
+    asyncio.run(_run())
+
+
+def test_web_journal_v3_preparations_serving_v2_upgrade_and_prep_icons() -> None:
+    async def _run() -> None:
+        prefs = FakeSharedPreferences()
+        v2_snapshot = {
+            "schema_version": 2,
+            "roasters": [],
+            "origins": [],
+            "coffees": [
+                {
+                    "id": "c1",
+                    "name": "House Espresso",
+                    "roaster_id": None,
+                    "origin_ids": [],
+                    "process": "Washed",
+                    "roast_level": "Medium",
+                    "notes": None,
+                    "created_at": "2026-12-01T08:00:00+00:00",
+                    "updated_at": "2026-12-01T08:00:00+00:00",
+                }
+            ],
+            "tastings": [
+                {
+                    "id": "t-v2",
+                    "coffee_id": "c1",
+                    "tasted_at": "2026-12-02T08:00:00+00:00",
+                    "place_label": "Home",
+                    "context_type": "home",
+                    "brew_method": "Espresso",
+                    "prep_notes": None,
+                    "rating": 4,
+                    "impressions": None,
+                    "photo_rel_path": None,
+                    "flavours": [],
+                    "created_at": "2026-12-02T08:00:00+00:00",
+                    "updated_at": "2026-12-02T08:00:00+00:00",
+                }
+            ],
+        }
+        prefs.data[JOURNAL_STORAGE_KEY] = json.dumps(v2_snapshot)
+
+        repo = WebJournalRepository(prefs)
+        assert await repo.load() is True
+        assert repo.needs_migration_persist is True
+        legacy_t = repo.get_tasting("t-v2")
+        assert legacy_t is not None
+        assert legacy_t.brew_method == "Espresso"
+        assert legacy_t.preparation_id is None
+
+        # Create preparation with custom icon bytes and link a tasting with serving fields
+        storage = WebPhotoStorage(prefs, max_photo_bytes=1024)
+        icon_rel = storage.save_prep_icon_bytes(b"\x89PNGprep", "machine.png", "prep-1")
+        assert icon_rel == "prep_icons/prep-1.png"
+        await storage.persist_photo(icon_rel, b"\x89PNGprep")
+
+        prep = repo.create_preparation(
+            Preparation(
+                id="prep-1",
+                name="Home Espresso",
+                brew_method="Espresso",
+                equipment="Lelit Mara X",
+                grinder="Niche Zero",
+                icon_key="espresso",
+                icon_rel_path=icon_rel,
+            )
+        )
+        t3 = repo.create_tasting(
+            TastingEntry(
+                coffee_id="c1",
+                place_label="Home",
+                context_type="home",
+                preparation_id=prep.id,
+                brew_method="Espresso",
+                serving_style="Latte macchiato",
+                temperature="Iced",
+                milk="Oat",
+                rating=5,
+            )
+        )
+        await repo.persist()
+        assert repo.needs_migration_persist is False
+
+        # Reload into fresh repository + storage instances
+        reloaded = WebJournalRepository(prefs)
+        reloaded_storage = WebPhotoStorage(prefs, max_photo_bytes=1024)
+        assert await reloaded.load() is True
+        assert reloaded.needs_migration_persist is False
+        await reloaded_storage.load(reloaded.referenced_photo_paths())
+        assert reloaded_storage.read_photo_bytes(icon_rel) == b"\x89PNGprep"
+
+        restored_t3 = reloaded.get_tasting(t3.id)
+        assert restored_t3 is not None
+        assert restored_t3.preparation_id == prep.id
+        assert restored_t3.serving_style == "Latte macchiato"
+        assert restored_t3.temperature == "Iced"
+        assert restored_t3.milk == "Oat"
+        assert reloaded.list_serving_styles() == ["Latte macchiato"]
+        assert reloaded.list_milk_options() == ["Oat"]
+
+        # Safe unlink deletion removes custom icon and preserves tasting + brew_method
+        removed_icon = reloaded.delete_preparation(prep.id)
+        assert removed_icon == icon_rel
+        await reloaded.persist()
+        await reloaded_storage.remove_persisted_photos([removed_icon])
+        assert reloaded_storage.read_photo_bytes(icon_rel) is None
+        assert f"{PHOTO_STORAGE_PREFIX}{icon_rel}" not in prefs.data
+
+        after_unlink = reloaded.get_tasting(t3.id)
+        assert after_unlink is not None
+        assert after_unlink.preparation_id is None
+        assert after_unlink.brew_method == "Espresso"
+        assert after_unlink.serving_style == "Latte macchiato"
+
+        # Invalid/oversized custom prep icon rejected cleanly
+        with pytest.raises(ValueError, match="Unsupported photo extension"):
+            reloaded_storage.save_prep_icon_bytes(b"abc", "icon.svg", "prep-2")
+        with pytest.raises(ValueError, match="too large"):
+            reloaded_storage.save_prep_icon_bytes(b"x" * 2048, "big.png", "prep-2")
 
     asyncio.run(_run())

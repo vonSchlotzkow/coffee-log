@@ -68,6 +68,30 @@ def test_save_resolve_replace_and_delete_logo(tmp_path: Path) -> None:
         storage.save_logo_bytes(b"", "logo.png", "roaster-2")
 
 
+def test_save_resolve_replace_and_delete_prep_icon(tmp_path: Path) -> None:
+    source = tmp_path / "machine.PNG"
+    source.write_bytes(b"\x89PNGprep-icon")
+
+    storage = AppStorage(tmp_path / "app_data")
+    rel_path = storage.save_prep_icon(source, "prep-1")
+    assert rel_path == "prep_icons/prep-1.png"
+    assert storage.read_photo_bytes(rel_path) == b"\x89PNGprep-icon"
+
+    rel_webp = storage.save_prep_icon_bytes(b"RIFFwebp", "icon.WEBP", "prep-1")
+    assert rel_webp == "prep_icons/prep-1.webp"
+    assert storage.read_photo_bytes(rel_webp) == b"RIFFwebp"
+
+    assert storage.delete_photo(rel_path) is True
+    assert storage.delete_photo(rel_webp) is True
+    assert storage.read_photo_bytes(rel_webp) is None
+
+    with pytest.raises(ValueError, match="Invalid preparation_id"):
+        storage.save_prep_icon_bytes(b"abc", "icon.png", "../bad")
+
+    with pytest.raises(ValueError, match="Unsupported photo extension"):
+        storage.save_prep_icon_bytes(b"abc", "icon.svg", "prep-2")
+
+
 def test_resolve_photo_path_blocks_traversal_and_absolute(tmp_path: Path) -> None:
     storage = AppStorage(tmp_path / "app_data")
     assert storage.resolve_photo_path("../secret.txt") is None

@@ -14,8 +14,10 @@ from coffeelog.views._widgets import (
     context_display_label,
     context_icon,
     flavour_badges,
+    format_brew_serving_summary,
     format_tasted_at,
     origin_badges,
+    preparation_icon_avatar,
     rating_stars,
     responsive_body,
     roaster_logo_avatar,
@@ -34,6 +36,7 @@ def build_tasting_detail_view(
     on_edit: Callable[[str], None],
     on_open_roaster: Callable[[str], None] | None = None,
     on_open_origin: Callable[[str], None] | None = None,
+    on_open_preparation: Callable[[str], None] | None = None,
 ) -> ft.View:
     """Build the read-only tasting entry detail view."""
     entry = db.get_tasting(tasting_id)
@@ -59,6 +62,7 @@ def build_tasting_detail_view(
     coffee = db.get_coffee(entry.coffee_id)
     coffee_name = coffee.name if coffee else "Unknown coffee"
     roaster = db.get_roaster(coffee.roaster_id) if coffee and coffee.roaster_id else None
+    prep = db.get_preparation(entry.preparation_id) if entry.preparation_id else None
     origins: list[Origin] = []
     if coffee is not None:
         for oid in coffee.origin_ids:
@@ -129,6 +133,74 @@ def build_tasting_detail_view(
             )
         )
 
+    serving_summary = format_brew_serving_summary(
+        entry.brew_method,
+        entry.serving_style,
+        entry.temperature,
+        entry.milk,
+        preparation_name=prep.name if prep else None,
+    )
+
+    prep_detail_controls: list[ft.Control] = []
+    if prep is not None:
+        prep_label_ctrl: ft.Control
+        if on_open_preparation is not None:
+            prep_label_ctrl = ft.TextButton(
+                content=prep.name,
+                on_click=lambda _, pid=prep.id: on_open_preparation(pid),
+            )
+        else:
+            prep_label_ctrl = ft.Text(prep.name, size=13, weight=ft.FontWeight.W_600)
+        equip_parts = [p for p in (prep.equipment, prep.grinder) if p]
+        prep_detail_controls.append(
+            ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    preparation_icon_avatar(storage, prep.icon_key, prep.icon_rel_path, size=30),
+                    ft.Column(
+                        spacing=0,
+                        expand=True,
+                        controls=[
+                            prep_label_ctrl,
+                            *(
+                                [
+                                    ft.Text(
+                                        " · ".join(equip_parts),
+                                        size=12,
+                                        color=ft.Colors.ON_SURFACE_VARIANT,
+                                    )
+                                ]
+                                if equip_parts
+                                else []
+                            ),
+                        ],
+                    ),
+                ],
+            )
+        )
+
+    serving_rows: list[ft.Control] = []
+    for label, value in (
+        ("Brew method", entry.brew_method),
+        ("Serving style", entry.serving_style),
+        ("Temperature", entry.temperature),
+        ("Milk", entry.milk),
+    ):
+        if value:
+            serving_rows.append(
+                ft.Row(
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                    controls=[
+                        ft.Container(
+                            width=96,
+                            content=ft.Text(label, size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                        ),
+                        ft.Text(value, size=13, expand=True),
+                    ],
+                )
+            )
+
     body_controls: list[ft.Control] = [
         ft.Card(
             content=ft.Container(
@@ -167,7 +239,7 @@ def build_tasting_detail_view(
                                         part
                                         for part in (
                                             context_display_label(entry.context_type),
-                                            entry.brew_method,
+                                            serving_summary,
                                         )
                                         if part
                                     ),
@@ -185,11 +257,13 @@ def build_tasting_detail_view(
                                 ft.Text(entry.place_label, size=14),
                             ],
                         ),
+                        *prep_detail_controls,
+                        *serving_rows,
                         *(
                             [
                                 ft.Divider(height=1),
                                 ft.Text(
-                                    "Preparation",
+                                    "Preparation notes",
                                     size=12,
                                     color=ft.Colors.ON_SURFACE_VARIANT,
                                 ),

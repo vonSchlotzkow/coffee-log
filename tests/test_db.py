@@ -6,7 +6,14 @@ from pathlib import Path
 import pytest
 
 from coffeelog.db import SCHEMA_VERSION, CoffeeJournalDB
-from coffeelog.models import Coffee, FlavourSelection, Origin, Roaster, TastingEntry
+from coffeelog.models import (
+    Coffee,
+    FlavourSelection,
+    Origin,
+    Preparation,
+    Roaster,
+    TastingEntry,
+)
 
 _LEGACY_V1_SQL = """
 CREATE TABLE coffees (
@@ -376,3 +383,178 @@ def test_update_and_delete_return_orphaned_photo_paths(tmp_path: Path) -> None:
     )
     assert db.delete_coffee(coffee.id) == ["photos/t2.jpg"]
     assert db.list_tastings_for_coffee(coffee.id) == []
+
+
+def test_preparations_serving_fields_vocabularies_and_safe_unlink(tmp_path: Path) -> None:
+    db = CoffeeJournalDB(tmp_path / "coffeelog.db")
+    coffee = db.create_coffee(Coffee(name="House Espresso"))
+    prep = db.create_preparation(
+        Preparation(
+            name="Home Espresso",
+            brew_method="Espresso",
+            equipment="Lelit Mara X",
+            grinder="Niche Zero",
+            notes="18g in / 36g out",
+            icon_key="espresso",
+            icon_rel_path="prep_icons/home.png",
+        )
+    )
+
+    t1 = db.create_tasting(
+        TastingEntry(
+            coffee_id=coffee.id,
+            place_label="Home",
+            context_type="home",
+            preparation_id=prep.id,
+            brew_method="Espresso",
+            serving_style="Cappuccino",
+            temperature="Hot",
+            milk="Oat",
+            rating=5,
+        )
+    )
+    t2 = db.create_tasting(
+        TastingEntry(
+            coffee_id=coffee.id,
+            place_label="Café Central",
+            context_type="cafe",
+            brew_method="Syphon",
+            serving_style="Shakerato",
+            temperature="Iced",
+            milk="Pea milk",
+            rating=4,
+        )
+    )
+
+    assert db.list_preparations_with_counts() == [(prep, 1)]
+    linked = db.list_tastings_for_preparation(prep.id)
+    assert [item.tasting.id for item in linked] == [t1.id]
+    assert linked[0].preparation_name == "Home Espresso"
+    assert linked[0].preparation_icon_rel_path == "prep_icons/home.png"
+
+    assert db.list_brew_methods() == ["Espresso", "Syphon"]
+    assert db.list_serving_styles() == ["Cappuccino", "Shakerato"]
+    assert db.list_milk_options() == ["Oat", "Pea milk"]
+
+    # Update custom icon returns replaced path
+    prep.icon_rel_path = "prep_icons/home-v2.webp"
+    _, removed_icon = db.update_preparation(prep)
+    assert removed_icon == "prep_icons/home.png"
+
+    # Deleting preparation unlinks tasting while preserving its brew_method & serving fields
+    deleted_icon = db.delete_preparation(prep.id)
+    assert deleted_icon == "prep_icons/home-v2.webp"
+    assert db.get_preparation(prep.id) is None
+
+    reloaded_t1 = db.get_tasting(t1.id)
+    assert reloaded_t1 is not None
+    assert reloaded_t1.preparation_id is None
+    assert reloaded_t1.brew_method == "Espresso"
+    assert reloaded_t1.serving_style == "Cappuccino"
+    assert reloaded_t1.temperature == "Hot"
+    assert reloaded_t1.milk == "Oat"
+    assert db.get_tasting(t2.id) is not None
+
+
+def test_v2_to_v3_migration_preserves_coffees_tastings_and_brew_methods(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy_v2.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE roasters (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            location TEXT,
+            logo_rel_path TEXT,
+            website TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE origins (
+            id TEXT PRIMARY KEY,
+            country TEXT NOT NULL,
+            region TEXT,
+            producer TEXT,
+            altitude TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE coffees (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            roaster_id TEXT,
+            process TEXT,
+            roast_level TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (roaster_id) REFERENCES roasters (id) ON DELETE SET NULL
+        );
+        CREATE TABLE coffee_origins (
+            coffee_id TEXT NOT NULL,
+            origin_id TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (coffee_id, origin_id),
+            FOREIGN KEY (coffee_id) REFERENCES coffees (id) ON DELETE CASCADE,
+            FOREIGN KEY (origin_id) REFERENCES origins (id) ON DELETE CASCADE
+        );
+        CREATE TABLE tasting_entries (
+            id TEXT PRIMARY KEY,
+            coffee_id TEXT NOT NULL,
+            tasted_at TEXT NOT NULL,
+            place_label TEXT NOT NULL,
+            context_type TEXT NOT NULL CHECK (context_type IN ('home', 'cafe', 'other')),
+            brew_method TEXT,
+            prep_notes TEXT,
+            rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+            impressions TEXT,
+            photo_rel_path TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (coffee_id) REFERENCES coffees (id) ON DELETE CASCADE
+        );
+        CREATE TABLE tasting_flavours (
+            tasting_id TEXT NOT NULL,
+            taxonomy_version TEXT NOT NULL,
+            category_key TEXT NOT NULL,
+            descriptor_key TEXT NOT NULL,
+            category_label TEXT NOT NULL,
+            descriptor_label TEXT NOT NULL,
+            PRIMARY KEY (tasting_id, taxonomy_version, category_key, descriptor_key),
+            FOREIGN KEY (tasting_id) REFERENCES tasting_entries (id) ON DELETE CASCADE
+        );
+        PRAGMA user_version = 2;
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO coffees (id, name, roaster_id, process, roast_level, notes, created_at, updated_at)
+        VALUES ('c1', 'Worka', NULL, 'Washed', 'Light', NULL, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO tasting_entries (
+            id, coffee_id, tasted_at, place_label, context_type, brew_method,
+            prep_notes, rating, impressions, photo_rel_path, created_at, updated_at
+        ) VALUES (
+            't1', 'c1', '2026-01-02T00:00:00+00:00', 'Home', 'home', 'Pour-over',
+            'V60', 5, 'Clean', NULL, '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00'
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = CoffeeJournalDB(db_path)
+    assert db.get_user_version() == SCHEMA_VERSION
+    assert db.list_preparations() == []
+    t1 = db.get_tasting("t1")
+    assert t1 is not None
+    assert t1.brew_method == "Pour-over"
+    assert t1.preparation_id is None
+    assert t1.serving_style is None
+    assert t1.temperature is None
+    assert t1.milk is None

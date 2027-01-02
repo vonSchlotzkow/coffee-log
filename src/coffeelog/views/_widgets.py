@@ -13,6 +13,17 @@ from coffeelog.storage import PhotoStorage
 
 CONTENT_MAX_WIDTH = 720
 
+_PREP_ICON_MAP: dict[str, ft.IconData] = {
+    "espresso": ft.Icons.COFFEE_MAKER,
+    "pour_over": ft.Icons.FILTER_ALT,
+    "press": ft.Icons.BLENDER,
+    "moka": ft.Icons.LOCAL_FIRE_DEPARTMENT,
+    "cold_brew": ft.Icons.AC_UNIT,
+    "filter": ft.Icons.WATER_DROP,
+    "kettle": ft.Icons.SOUP_KITCHEN,
+    "cafe": ft.Icons.LOCAL_CAFE,
+}
+
 
 def format_tasted_at(iso_timestamp: str) -> str:
     """Format an ISO-8601 UTC timestamp for compact display."""
@@ -33,6 +44,50 @@ def context_icon(context_type: str) -> ft.IconData:
 
 def context_display_label(context_type: str) -> str:
     return CONTEXT_LABELS.get(context_type, context_type.title())
+
+
+def preparation_icon_data(icon_key: str | None) -> ft.IconData:
+    """Return the Material icon corresponding to a curated preparation icon key."""
+    if not icon_key:
+        return ft.Icons.LOCAL_CAFE
+    return _PREP_ICON_MAP.get(icon_key.strip().lower(), ft.Icons.LOCAL_CAFE)
+
+
+def format_brew_serving_summary(
+    brew_method: str | None,
+    serving_style: str | None,
+    temperature: str | None = None,
+    milk: str | None = None,
+    *,
+    preparation_name: str | None = None,
+) -> str | None:
+    """Format a compact summary combining preparation/brew method and serving details."""
+    brew_part: str | None = None
+    if (
+        preparation_name
+        and brew_method
+        and brew_method.casefold() not in preparation_name.casefold()
+    ):
+        brew_part = f"{preparation_name} ({brew_method})"
+    elif preparation_name:
+        brew_part = preparation_name
+    elif brew_method:
+        brew_part = brew_method
+
+    serving_bits: list[str] = []
+    if temperature:
+        serving_bits.append(temperature)
+    if serving_style:
+        serving_bits.append(serving_style)
+    serving_core = " ".join(serving_bits).strip() or None
+    if milk and milk.casefold() != "none":
+        serving_core = f"{serving_core} ({milk})" if serving_core else milk
+
+    if brew_part and serving_core:
+        if brew_part.casefold() == serving_core.casefold():
+            return brew_part
+        return f"{brew_part} -> {serving_core}"
+    return brew_part or serving_core
 
 
 def load_media_src(storage: PhotoStorage | None, rel_path: str | None) -> bytes | str | None:
@@ -85,6 +140,49 @@ def roaster_logo_avatar(
             ft.Icons.STOREFRONT,
             size=max(16, size // 2),
             color=ft.Colors.ON_SECONDARY_CONTAINER,
+        ),
+    )
+
+
+def preparation_icon_avatar(
+    storage: PhotoStorage | None,
+    icon_key: str | None,
+    icon_rel_path: str | None = None,
+    *,
+    size: int = 40,
+) -> ft.Control:
+    """Render a preparation's custom uploaded icon or curated built-in icon badge."""
+    fallback_icon = preparation_icon_data(icon_key)
+    src = load_media_src(storage, icon_rel_path)
+    if src is not None:
+        return ft.Container(
+            width=size,
+            height=size,
+            border_radius=ft.BorderRadius.all(8),
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            content=ft.Image(
+                src=src,
+                width=size,
+                height=size,
+                fit=ft.BoxFit.COVER,
+                error_content=ft.Icon(
+                    fallback_icon,
+                    size=max(16, size // 2),
+                    color=ft.Colors.PRIMARY,
+                ),
+            ),
+        )
+    return ft.Container(
+        width=size,
+        height=size,
+        border_radius=ft.BorderRadius.all(8),
+        alignment=ft.Alignment.CENTER,
+        bgcolor=ft.Colors.TERTIARY_CONTAINER,
+        content=ft.Icon(
+            fallback_icon,
+            size=max(16, size // 2),
+            color=ft.Colors.ON_TERTIARY_CONTAINER,
         ),
     )
 

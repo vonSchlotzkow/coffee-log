@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -21,8 +22,84 @@ BREW_METHODS: tuple[str, ...] = (
     "Moka pot",
     "Cold brew",
     "Filter",
-    "Other",
+    "Ibrik / Turkish",
+    "Fully automatic",
 )
+
+SERVING_STYLES_BY_BREW_METHOD: dict[str, tuple[str, ...]] = {
+    "Espresso": (
+        "Espresso",
+        "Doppio",
+        "Ristretto",
+        "Lungo",
+        "Americano",
+        "Cortado",
+        "Macchiato",
+        "Flat white",
+        "Cappuccino",
+        "Latte macchiato",
+        "Caffè latte",
+        "Affogato",
+    ),
+    "Pour-over": ("Black", "With milk", "Iced", "Café au lait"),
+    "Filter": ("Black", "With milk", "Iced", "Café au lait"),
+    "AeroPress": ("Black", "With milk", "Iced", "Café au lait"),
+    "French press": ("Black", "With milk", "Iced", "Café au lait"),
+    "Moka pot": ("Black", "Cappuccino", "Latte", "Americano", "With milk"),
+    "Cold brew": ("Over ice", "Cold brew tonic", "With milk", "Nitro", "Concentrate"),
+    "Ibrik / Turkish": ("Traditional", "Sweetened"),
+    "Fully automatic": (
+        "Espresso",
+        "Caffè crema",
+        "Americano",
+        "Cappuccino",
+        "Latte macchiato",
+        "Flat white",
+    ),
+}
+
+
+def _build_serving_styles_union() -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for styles in SERVING_STYLES_BY_BREW_METHOD.values():
+        for style in styles:
+            key = style.casefold()
+            if key not in seen:
+                seen.add(key)
+                ordered.append(style)
+    return tuple(ordered)
+
+
+SERVING_STYLES: tuple[str, ...] = _build_serving_styles_union()
+SERVING_TEMPERATURES: tuple[str, ...] = ("Hot", "Iced")
+_SERVING_TEMPERATURES_BY_LOWER: dict[str, str] = {
+    temp.casefold(): temp for temp in SERVING_TEMPERATURES
+}
+MILK_OPTIONS: tuple[str, ...] = ("None", "Dairy", "Oat", "Soy", "Almond")
+
+PREPARATION_ICONS: tuple[tuple[str, str], ...] = (
+    ("espresso", "Espresso"),
+    ("pour_over", "Pour-over"),
+    ("press", "Press"),
+    ("moka", "Moka pot"),
+    ("cold_brew", "Cold brew"),
+    ("filter", "Filter"),
+    ("kettle", "Kettle"),
+    ("cafe", "Cup"),
+)
+PREPARATION_ICON_KEYS: frozenset[str] = frozenset(key for key, _ in PREPARATION_ICONS)
+DEFAULT_PREPARATION_ICON_BY_BREW_METHOD: dict[str, str] = {
+    "espresso": "espresso",
+    "pour-over": "pour_over",
+    "aeropress": "press",
+    "french press": "press",
+    "moka pot": "moka",
+    "cold brew": "cold_brew",
+    "filter": "filter",
+    "ibrik / turkish": "kettle",
+    "fully automatic": "espresso",
+}
 
 ROAST_LEVELS: tuple[str, ...] = (
     "Light",
@@ -41,6 +118,47 @@ PROCESS_METHODS: tuple[str, ...] = (
     "Carbonic maceration",
     "Decaf",
 )
+
+
+def default_icon_for_brew_method(brew_method: str | None) -> str:
+    """Return the default curated icon key for a given brew method."""
+    if not brew_method:
+        return "cafe"
+    return DEFAULT_PREPARATION_ICON_BY_BREW_METHOD.get(brew_method.strip().casefold(), "cafe")
+
+
+def serving_styles_for_brew_method(
+    brew_method: str | None,
+    custom_styles: Iterable[str] = (),
+) -> tuple[list[str], list[str]]:
+    """Return ``(primary_styles, secondary_styles)`` prioritized for ``brew_method``."""
+    matched: tuple[str, ...] = ()
+    if brew_method and brew_method.strip():
+        needle = brew_method.strip().casefold()
+        for method, styles in SERVING_STYLES_BY_BREW_METHOD.items():
+            if method.casefold() == needle:
+                matched = styles
+                break
+
+    primary: list[str] = []
+    seen: set[str] = set()
+    for style in matched or SERVING_STYLES:
+        key = style.casefold()
+        if key not in seen:
+            seen.add(key)
+            primary.append(style)
+
+    secondary: list[str] = []
+    for style in (*custom_styles, *SERVING_STYLES):
+        cleaned = (style or "").strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            secondary.append(cleaned)
+
+    return primary, secondary
 
 
 def new_id() -> str:
@@ -151,6 +269,38 @@ class Origin:
 
 
 @dataclass(slots=True)
+class Preparation:
+    """A reusable preparation setup (brew method, equipment, grinder, icon, notes)."""
+
+    name: str
+    brew_method: str
+    id: str = field(default_factory=new_id)
+    equipment: str | None = None
+    grinder: str | None = None
+    notes: str | None = None
+    icon_key: str = "cafe"
+    icon_rel_path: str | None = None
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def __post_init__(self) -> None:
+        self.id = _clean_required(self.id, "id")
+        self.name = _clean_required(self.name, "Preparation name")
+        self.brew_method = _clean_required(self.brew_method, "Brew method")
+        self.equipment = _clean_optional(self.equipment)
+        self.grinder = _clean_optional(self.grinder)
+        self.notes = _clean_optional(self.notes)
+        cleaned_icon = _clean_required(self.icon_key, "icon_key").lower()
+        if cleaned_icon not in PREPARATION_ICON_KEYS:
+            allowed = ", ".join(sorted(PREPARATION_ICON_KEYS))
+            raise ValueError(f"icon_key must be one of: {allowed}.")
+        self.icon_key = cleaned_icon
+        self.icon_rel_path = _clean_optional(self.icon_rel_path)
+        self.created_at = _clean_required(self.created_at, "created_at")
+        self.updated_at = _clean_required(self.updated_at, "updated_at")
+
+
+@dataclass(slots=True)
 class Coffee:
     """A coffee bean/roast that can be linked to a roaster, origins, and tasting entries."""
 
@@ -195,7 +345,11 @@ class TastingEntry:
     rating: int
     id: str = field(default_factory=new_id)
     tasted_at: str = field(default_factory=utc_now_iso)
+    preparation_id: str | None = None
     brew_method: str | None = None
+    serving_style: str | None = None
+    temperature: str | None = None
+    milk: str | None = None
     prep_notes: str | None = None
     impressions: str | None = None
     photo_rel_path: str | None = None
@@ -216,7 +370,19 @@ class TastingEntry:
         if not 1 <= self.rating <= 5:
             raise ValueError("Rating must be between 1 and 5.")
         self.tasted_at = _clean_required(self.tasted_at, "tasted_at")
+        self.preparation_id = _clean_optional(self.preparation_id)
         self.brew_method = _clean_optional(self.brew_method)
+        self.serving_style = _clean_optional(self.serving_style)
+        cleaned_temp = _clean_optional(self.temperature)
+        if cleaned_temp is not None:
+            canonical_temp = _SERVING_TEMPERATURES_BY_LOWER.get(cleaned_temp.casefold())
+            if canonical_temp is None:
+                allowed_temps = ", ".join(SERVING_TEMPERATURES)
+                raise ValueError(f"Temperature must be one of: {allowed_temps}.")
+            self.temperature = canonical_temp
+        else:
+            self.temperature = None
+        self.milk = _clean_optional(self.milk)
         self.prep_notes = _clean_optional(self.prep_notes)
         self.impressions = _clean_optional(self.impressions)
         self.photo_rel_path = _clean_optional(self.photo_rel_path)
@@ -235,9 +401,12 @@ class TastingEntry:
 
 @dataclass(frozen=True, slots=True)
 class TastingWithCoffee:
-    """A tasting entry joined with basic coffee display details."""
+    """A tasting entry joined with basic coffee and preparation display details."""
 
     tasting: TastingEntry
     coffee_name: str
     coffee_roaster: str | None = None
     coffee_roaster_logo_rel_path: str | None = None
+    preparation_name: str | None = None
+    preparation_icon_key: str | None = None
+    preparation_icon_rel_path: str | None = None

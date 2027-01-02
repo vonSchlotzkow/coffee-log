@@ -16,6 +16,7 @@ from coffeelog.models import (
     Coffee,
     FlavourSelection,
     Origin,
+    Preparation,
     Roaster,
     TastingEntry,
     TastingWithCoffee,
@@ -24,13 +25,15 @@ from coffeelog.models import (
 from coffeelog.storage import (
     LOGOS_DIR_NAME,
     PHOTOS_DIR_NAME,
+    PREP_ICONS_DIR_NAME,
     is_safe_photo_rel_path,
     validate_photo_extension,
+    validate_preparation_id,
     validate_roaster_id,
     validate_tasting_id,
 )
 
-WEB_SCHEMA_VERSION = 2
+WEB_SCHEMA_VERSION = 3
 JOURNAL_STORAGE_KEY = "coffeelog.journal.v1"
 PHOTO_STORAGE_PREFIX = "coffeelog.photo."
 MAX_WEB_PHOTO_BYTES = 1_500_000
@@ -83,6 +86,27 @@ def _origin_from_dict(raw: Any) -> Origin:
         producer=raw.get("producer"),
         altitude=raw.get("altitude"),
         notes=raw.get("notes"),
+        created_at=raw["created_at"],
+        updated_at=raw["updated_at"],
+    )
+
+
+def _preparation_to_dict(preparation: Preparation) -> dict[str, Any]:
+    return asdict(preparation)
+
+
+def _preparation_from_dict(raw: Any) -> Preparation:
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid preparation payload.")
+    return Preparation(
+        id=raw["id"],
+        name=raw["name"],
+        brew_method=raw["brew_method"],
+        equipment=raw.get("equipment"),
+        grinder=raw.get("grinder"),
+        notes=raw.get("notes"),
+        icon_key=raw.get("icon_key", "cafe"),
+        icon_rel_path=raw.get("icon_rel_path"),
         created_at=raw["created_at"],
         updated_at=raw["updated_at"],
     )
@@ -155,7 +179,11 @@ def _tasting_to_dict(entry: TastingEntry) -> dict[str, Any]:
         "tasted_at": entry.tasted_at,
         "place_label": entry.place_label,
         "context_type": entry.context_type,
+        "preparation_id": entry.preparation_id,
         "brew_method": entry.brew_method,
+        "serving_style": entry.serving_style,
+        "temperature": entry.temperature,
+        "milk": entry.milk,
         "prep_notes": entry.prep_notes,
         "rating": entry.rating,
         "impressions": entry.impressions,
@@ -179,7 +207,11 @@ def _tasting_from_dict(raw: Any) -> TastingEntry:
         tasted_at=raw["tasted_at"],
         place_label=raw["place_label"],
         context_type=raw["context_type"],
+        preparation_id=raw.get("preparation_id"),
         brew_method=raw.get("brew_method"),
+        serving_style=raw.get("serving_style"),
+        temperature=raw.get("temperature"),
+        milk=raw.get("milk"),
         prep_notes=raw.get("prep_notes"),
         rating=raw["rating"],
         impressions=raw.get("impressions"),
@@ -204,22 +236,26 @@ class WebJournalRepository:
         self._lock = asyncio.Lock()
         self._roasters: dict[str, Roaster] = {}
         self._origins: dict[str, Origin] = {}
+        self._preparations: dict[str, Preparation] = {}
         self._coffees: dict[str, Coffee] = {}
         self._tastings: dict[str, TastingEntry] = {}
         self.migrated_from_v1: bool = False
+        self.needs_migration_persist: bool = False
 
     def _clear_all(self) -> None:
         self._roasters.clear()
         self._origins.clear()
+        self._preparations.clear()
         self._coffees.clear()
         self._tastings.clear()
         self.migrated_from_v1 = False
+        self.needs_migration_persist = False
 
     async def load(self) -> bool:
-        """Hydrate roasters, origins, coffees, and tastings from browser storage.
+        """Hydrate roasters, origins, preparations, coffees, and tastings from browser storage.
 
         Returns ``True`` on clean load (including empty first visit and automatic
-        v1 -> v2 migration) and ``False`` if stored data was corrupt or
+        v1/v2 -> v3 migration) and ``False`` if stored data was corrupt or
         incompatible and was reset in memory.
         """
         self._clear_all()
@@ -243,25 +279,31 @@ class WebJournalRepository:
                 roasters, origins, coffees, tastings = self._load_v1_payload(parsed)
                 self._roasters = roasters
                 self._origins = origins
+                self._preparations = {}
                 self._coffees = coffees
                 self._tastings = tastings
                 self.migrated_from_v1 = True
+                self.needs_migration_persist = True
                 return True
 
-            if version != WEB_SCHEMA_VERSION:
+            if version not in (2, WEB_SCHEMA_VERSION):
                 raise ValueError(f"Unsupported journal schema_version: {version!r}")
 
             raw_roasters = parsed.get("roasters", [])
             raw_origins = parsed.get("origins", [])
+            raw_preparations = parsed.get("preparations", []) if version == 3 else []
             raw_coffees = parsed.get("coffees")
             raw_tastings = parsed.get("tastings")
             if (
                 not isinstance(raw_roasters, list)
                 or not isinstance(raw_origins, list)
+                or not isinstance(raw_preparations, list)
                 or not isinstance(raw_coffees, list)
                 or not isinstance(raw_tastings, list)
             ):
-                raise ValueError("Journal roasters, origins, coffees, and tastings must be lists.")
+                raise ValueError(
+                    "Journal roasters, origins, preparations, coffees, and tastings must be lists."
+                )
 
             roasters: dict[str, Roaster] = {}
             for item in raw_roasters:
@@ -272,6 +314,11 @@ class WebJournalRepository:
             for item in raw_origins:
                 origin = _origin_from_dict(item)
                 origins[origin.id] = origin
+
+            preparations: dict[str, Preparation] = {}
+            for item in raw_preparations:
+                prep = _preparation_from_dict(item)
+                preparations[prep.id] = prep
 
             coffees: dict[str, Coffee] = {}
             for item in raw_coffees:
@@ -290,6 +337,13 @@ class WebJournalRepository:
                     raise ValueError(
                         f"Orphan tasting references missing coffee: {tasting.coffee_id}"
                     )
+                if (
+                    tasting.preparation_id is not None
+                    and tasting.preparation_id not in preparations
+                ):
+                    raise ValueError(
+                        f"Tasting references missing preparation: {tasting.preparation_id}"
+                    )
                 tastings[tasting.id] = tasting
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             self._clear_all()
@@ -297,9 +351,11 @@ class WebJournalRepository:
 
         self._roasters = roasters
         self._origins = origins
+        self._preparations = preparations
         self._coffees = coffees
         self._tastings = tastings
         self.migrated_from_v1 = False
+        self.needs_migration_persist = version < WEB_SCHEMA_VERSION
         return True
 
     def _load_v1_payload(
@@ -377,10 +433,13 @@ class WebJournalRepository:
         return roasters, origins, coffees, tastings
 
     def referenced_photo_paths(self) -> list[str]:
-        """Return all non-empty media relative paths referenced by tastings and roasters."""
+        """Return all non-empty media relative paths referenced by tastings, roasters, and preps."""
         paths = [entry.photo_rel_path for entry in self._tastings.values() if entry.photo_rel_path]
         paths.extend(
             roaster.logo_rel_path for roaster in self._roasters.values() if roaster.logo_rel_path
+        )
+        paths.extend(
+            prep.icon_rel_path for prep in self._preparations.values() if prep.icon_rel_path
         )
         return paths
 
@@ -392,6 +451,7 @@ class WebJournalRepository:
                     "schema_version": WEB_SCHEMA_VERSION,
                     "roasters": [_roaster_to_dict(r) for r in self._roasters.values()],
                     "origins": [_origin_to_dict(o) for o in self._origins.values()],
+                    "preparations": [_preparation_to_dict(p) for p in self._preparations.values()],
                     "coffees": [_coffee_to_dict(c) for c in self._coffees.values()],
                     "tastings": [_tasting_to_dict(t) for t in self._tastings.values()],
                 },
@@ -404,6 +464,7 @@ class WebJournalRepository:
             if ok is False:
                 raise OSError("Browser storage rejected saving the journal payload.")
             self.migrated_from_v1 = False
+            self.needs_migration_persist = False
 
     # ------------------------------------------------------------------
     # Roaster CRUD
@@ -497,6 +558,78 @@ class WebJournalRepository:
         return True
 
     # ------------------------------------------------------------------
+    # Preparation CRUD
+    # ------------------------------------------------------------------
+
+    def create_preparation(self, preparation: Preparation) -> Preparation:
+        if preparation.id in self._preparations:
+            raise ValueError(f"Preparation already exists: {preparation.id}")
+        self._preparations[preparation.id] = preparation
+        return preparation
+
+    def get_preparation(self, preparation_id: str) -> Preparation | None:
+        return self._preparations.get(preparation_id)
+
+    def list_preparations(self) -> list[Preparation]:
+        ordered = sorted(self._preparations.values(), key=lambda p: p.created_at, reverse=True)
+        ordered.sort(key=lambda p: p.name.casefold())
+        return ordered
+
+    def list_preparations_with_counts(self) -> list[tuple[Preparation, int]]:
+        counts: dict[str, int] = {}
+        for tasting in self._tastings.values():
+            if tasting.preparation_id is not None:
+                counts[tasting.preparation_id] = counts.get(tasting.preparation_id, 0) + 1
+        return [(prep, counts.get(prep.id, 0)) for prep in self.list_preparations()]
+
+    def update_preparation(self, preparation: Preparation) -> tuple[Preparation, str | None]:
+        existing = self._preparations.get(preparation.id)
+        if existing is None:
+            raise KeyError(f"Preparation not found: {preparation.id}")
+        old_icon = existing.icon_rel_path
+        preparation.updated_at = utc_now_iso()
+        self._preparations[preparation.id] = preparation
+        removed_icon = old_icon if old_icon and old_icon != preparation.icon_rel_path else None
+        return preparation, removed_icon
+
+    def delete_preparation(self, preparation_id: str) -> str | None:
+        existing = self._preparations.pop(preparation_id, None)
+        if existing is None:
+            return None
+        for tasting in self._tastings.values():
+            if tasting.preparation_id == preparation_id:
+                tasting.preparation_id = None
+        return existing.icon_rel_path
+
+    def _to_tasting_with_coffee(self, entry: TastingEntry) -> TastingWithCoffee | None:
+        coffee = self._coffees.get(entry.coffee_id)
+        if coffee is None:
+            return None
+        roaster = self._roasters.get(coffee.roaster_id) if coffee.roaster_id else None
+        prep = self._preparations.get(entry.preparation_id) if entry.preparation_id else None
+        return TastingWithCoffee(
+            tasting=entry,
+            coffee_name=coffee.name,
+            coffee_roaster=roaster.name if roaster else None,
+            coffee_roaster_logo_rel_path=roaster.logo_rel_path if roaster else None,
+            preparation_name=prep.name if prep else None,
+            preparation_icon_key=prep.icon_key if prep else None,
+            preparation_icon_rel_path=prep.icon_rel_path if prep else None,
+        )
+
+    def list_tastings_for_preparation(self, preparation_id: str) -> list[TastingWithCoffee]:
+        entries = [
+            entry for entry in self._tastings.values() if entry.preparation_id == preparation_id
+        ]
+        entries.sort(key=lambda e: (e.tasted_at, e.created_at), reverse=True)
+        results: list[TastingWithCoffee] = []
+        for entry in entries:
+            joined = self._to_tasting_with_coffee(entry)
+            if joined is not None:
+                results.append(joined)
+        return results
+
+    # ------------------------------------------------------------------
     # Coffee CRUD
     # ------------------------------------------------------------------
 
@@ -572,9 +705,14 @@ class WebJournalRepository:
     # Tasting entry CRUD
     # ------------------------------------------------------------------
 
-    def create_tasting(self, entry: TastingEntry) -> TastingEntry:
+    def _validate_tasting_links(self, entry: TastingEntry) -> None:
         if entry.coffee_id not in self._coffees:
             raise ValueError(f"Referenced coffee does not exist: {entry.coffee_id}")
+        if entry.preparation_id is not None and entry.preparation_id not in self._preparations:
+            raise ValueError(f"Referenced preparation does not exist: {entry.preparation_id}")
+
+    def create_tasting(self, entry: TastingEntry) -> TastingEntry:
+        self._validate_tasting_links(entry)
         if entry.id in self._tastings:
             raise ValueError(f"Tasting entry already exists: {entry.id}")
         entry.flavours = _sorted_flavours(entry.flavours)
@@ -599,26 +737,16 @@ class WebJournalRepository:
             entries = entries[:limit]
         results: list[TastingWithCoffee] = []
         for entry in entries:
-            coffee = self._coffees.get(entry.coffee_id)
-            if coffee is None:
-                continue
-            roaster = self._roasters.get(coffee.roaster_id) if coffee.roaster_id else None
-            results.append(
-                TastingWithCoffee(
-                    tasting=entry,
-                    coffee_name=coffee.name,
-                    coffee_roaster=roaster.name if roaster else None,
-                    coffee_roaster_logo_rel_path=roaster.logo_rel_path if roaster else None,
-                )
-            )
+            joined = self._to_tasting_with_coffee(entry)
+            if joined is not None:
+                results.append(joined)
         return results
 
     def update_tasting(self, entry: TastingEntry) -> tuple[TastingEntry, str | None]:
         existing = self._tastings.get(entry.id)
         if existing is None:
             raise KeyError(f"Tasting entry not found: {entry.id}")
-        if entry.coffee_id not in self._coffees:
-            raise ValueError(f"Referenced coffee does not exist: {entry.coffee_id}")
+        self._validate_tasting_links(entry)
         old_photo = existing.photo_rel_path
         entry.flavours = _sorted_flavours(entry.flavours)
         entry.updated_at = utc_now_iso()
@@ -638,16 +766,31 @@ class WebJournalRepository:
             seen.setdefault(entry.place_label, entry.place_label)
         return sorted(seen.values(), key=str.casefold)
 
-    def list_process_methods(self) -> list[str]:
+    def _distinct_casefolded(self, values: Iterable[str | None]) -> list[str]:
         seen: dict[str, str] = {}
-        for coffee in self._coffees.values():
-            if coffee.process:
-                seen.setdefault(coffee.process.casefold(), coffee.process)
+        for raw in values:
+            if raw and raw.strip():
+                cleaned = raw.strip()
+                seen.setdefault(cleaned.casefold(), cleaned)
         return sorted(seen.values(), key=str.casefold)
+
+    def list_process_methods(self) -> list[str]:
+        return self._distinct_casefolded(coffee.process for coffee in self._coffees.values())
+
+    def list_brew_methods(self) -> list[str]:
+        values: list[str | None] = [entry.brew_method for entry in self._tastings.values()]
+        values.extend(prep.brew_method for prep in self._preparations.values())
+        return self._distinct_casefolded(values)
+
+    def list_serving_styles(self) -> list[str]:
+        return self._distinct_casefolded(entry.serving_style for entry in self._tastings.values())
+
+    def list_milk_options(self) -> list[str]:
+        return self._distinct_casefolded(entry.milk for entry in self._tastings.values())
 
 
 class WebPhotoStorage:
-    """Bytes-backed photo and logo storage persisted per item in browser ``SharedPreferences``."""
+    """Bytes-backed photo, logo, and prep-icon storage in browser ``SharedPreferences``."""
 
     def __init__(
         self,
@@ -675,7 +818,7 @@ class WebPhotoStorage:
             )
 
     async def load(self, referenced_rel_paths: Iterable[str | None] | None = None) -> None:
-        """Hydrate persisted photos and logos from browser storage into memory."""
+        """Hydrate persisted photos, logos, and prep icons from browser storage."""
         self._photos.clear()
         rel_paths: list[str] = []
         if referenced_rel_paths is not None:
@@ -730,6 +873,20 @@ class WebPhotoStorage:
         ext = validate_photo_extension(filename)
         self.validate_photo_size(data)
         rel_path = f"{LOGOS_DIR_NAME}/{cleaned_id}{ext}"
+        self._photos[rel_path] = bytes(data)
+        return rel_path
+
+    def save_prep_icon(self, source_path: Path | str, preparation_id: str) -> str:
+        src = Path(source_path).expanduser()
+        if not src.is_file():
+            raise FileNotFoundError(f"Photo file not found: {src}")
+        return self.save_prep_icon_bytes(src.read_bytes(), src.name, preparation_id)
+
+    def save_prep_icon_bytes(self, data: bytes, filename: str, preparation_id: str) -> str:
+        cleaned_id = validate_preparation_id(preparation_id)
+        ext = validate_photo_extension(filename)
+        self.validate_photo_size(data)
+        rel_path = f"{PREP_ICONS_DIR_NAME}/{cleaned_id}{ext}"
         self._photos[rel_path] = bytes(data)
         return rel_path
 

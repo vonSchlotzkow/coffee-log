@@ -1,4 +1,4 @@
-"""App data directory resolution and local media (photo and logo) storage helpers."""
+"""App data directory resolution and local media (photo, logo, and icon) storage helpers."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ APP_DIR_NAME = "CoffeeLog"
 DB_FILENAME = "coffeelog.db"
 PHOTOS_DIR_NAME = "photos"
 LOGOS_DIR_NAME = "logos"
-MEDIA_DIR_NAMES: frozenset[str] = frozenset({PHOTOS_DIR_NAME, LOGOS_DIR_NAME})
+PREP_ICONS_DIR_NAME = "prep_icons"
+MEDIA_DIR_NAMES: frozenset[str] = frozenset({PHOTOS_DIR_NAME, LOGOS_DIR_NAME, PREP_ICONS_DIR_NAME})
 ALLOWED_PHOTO_EXTENSIONS: frozenset[str] = frozenset(
     {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif"}
 )
@@ -36,6 +37,13 @@ def validate_roaster_id(roaster_id: str) -> str:
     return _validate_media_id(roaster_id, field_label="roaster_id", storage_label="logo")
 
 
+def validate_preparation_id(preparation_id: str) -> str:
+    """Validate and normalize a preparation identifier for custom icon keys and filenames."""
+    return _validate_media_id(
+        preparation_id, field_label="preparation_id", storage_label="preparation icon"
+    )
+
+
 def validate_photo_extension(filename_or_path: Path | str) -> str:
     """Validate and return a lowercase image file extension."""
     ext = Path(filename_or_path).suffix.lower() or ".jpg"
@@ -46,7 +54,7 @@ def validate_photo_extension(filename_or_path: Path | str) -> str:
 
 
 def is_safe_photo_rel_path(rel_path: str | None) -> bool:
-    """Return whether a relative media path stays safely under ``photos/`` or ``logos/``."""
+    """Return whether a relative media path stays safely under an allowed media directory."""
     if not rel_path or not rel_path.strip():
         return False
     candidate = Path(rel_path)
@@ -86,6 +94,8 @@ class PhotoStorage(Protocol):
     def save_photo_bytes(self, data: bytes, filename: str, tasting_id: str) -> str: ...
     def save_logo(self, source_path: Path | str, roaster_id: str) -> str: ...
     def save_logo_bytes(self, data: bytes, filename: str, roaster_id: str) -> str: ...
+    def save_prep_icon(self, source_path: Path | str, preparation_id: str) -> str: ...
+    def save_prep_icon_bytes(self, data: bytes, filename: str, preparation_id: str) -> str: ...
     def read_photo_bytes(self, rel_path: str | None) -> bytes | None: ...
     def resolve_photo_path(self, rel_path: str | None) -> Path | None: ...
     def delete_photo(self, rel_path: str | None) -> bool: ...
@@ -95,7 +105,7 @@ class PhotoStorage(Protocol):
 
 
 class AppStorage:
-    """Manages local SQLite path and app-owned tasting photos and roaster logos."""
+    """Manages local SQLite path and app-owned tasting photos, logos, and prep icons."""
 
     def __init__(self, root_dir: Path | str | None = None) -> None:
         self.root_dir = resolve_app_data_dir(root_dir)
@@ -112,10 +122,15 @@ class AppStorage:
     def logos_dir(self) -> Path:
         return self.root_dir / LOGOS_DIR_NAME
 
+    @property
+    def prep_icons_dir(self) -> Path:
+        return self.root_dir / PREP_ICONS_DIR_NAME
+
     def ensure_dirs(self) -> None:
         self.root_dir.mkdir(parents=True, exist_ok=True)
         self.photos_dir.mkdir(parents=True, exist_ok=True)
         self.logos_dir.mkdir(parents=True, exist_ok=True)
+        self.prep_icons_dir.mkdir(parents=True, exist_ok=True)
 
     def _save_file(self, source_path: Path | str, dir_name: str, cleaned_id: str) -> str:
         src = Path(source_path).expanduser()
@@ -172,6 +187,21 @@ class AppStorage:
             raise ValueError("Selected photo is empty.")
         cleaned_id = validate_roaster_id(roaster_id)
         return self._save_bytes(data, filename, LOGOS_DIR_NAME, cleaned_id)
+
+    def save_prep_icon(self, source_path: Path | str, preparation_id: str) -> str:
+        """Copy a custom prep icon into prep_icons/<preparation-id>.<ext>."""
+        src = Path(source_path).expanduser()
+        if not src.is_file():
+            raise FileNotFoundError(f"Photo file not found: {src}")
+        cleaned_id = validate_preparation_id(preparation_id)
+        return self._save_file(src, PREP_ICONS_DIR_NAME, cleaned_id)
+
+    def save_prep_icon_bytes(self, data: bytes, filename: str, preparation_id: str) -> str:
+        """Write raw custom prep icon bytes into prep_icons/<preparation-id>.<ext>."""
+        if not data:
+            raise ValueError("Selected photo is empty.")
+        cleaned_id = validate_preparation_id(preparation_id)
+        return self._save_bytes(data, filename, PREP_ICONS_DIR_NAME, cleaned_id)
 
     def read_photo_bytes(self, rel_path: str | None) -> bytes | None:
         """Read stored media bytes from disk if the relative path exists."""

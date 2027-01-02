@@ -16,6 +16,8 @@ from coffeelog.views.coffee_editor_view import build_coffee_editor_view
 from coffeelog.views.journal_view import build_journal_view
 from coffeelog.views.metadata_dialogs import open_origin_dialog, open_roaster_dialog
 from coffeelog.views.origin_detail_view import build_origin_detail_view
+from coffeelog.views.preparation_detail_view import build_preparation_detail_view
+from coffeelog.views.preparations_view import build_preparations_view
 from coffeelog.views.release_notes_dialog import (
     build_release_notes_dialog,
     is_compact_width,
@@ -48,7 +50,7 @@ async def main(page: ft.Page) -> None:
             storage_warning = (
                 "Saved browser journal data could not be read and was reset for this session."
             )
-        elif web_db.migrated_from_v1:
+        elif web_db.needs_migration_persist:
             try:
                 await web_db.persist()
             except OSError:
@@ -125,6 +127,7 @@ async def main(page: ft.Page) -> None:
                 storage=storage,
                 on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
                 on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
+                on_open_preparations=lambda: navigate("/preparations"),
                 on_new_coffee=lambda: navigate("/coffees/new"),
                 on_new_roaster=handle_new_roaster,
                 on_new_origin=handle_new_origin,
@@ -135,7 +138,44 @@ async def main(page: ft.Page) -> None:
         )
 
         segments = [seg for seg in path.split("/") if seg]
-        if segments == ["coffees", "new"]:
+        if segments == ["preparations"]:
+            page.views.append(
+                build_preparations_view(
+                    page,
+                    db,
+                    storage,
+                    file_picker,
+                    on_back=lambda: navigate("/"),
+                    on_refresh=render_route,
+                    on_open_preparation=lambda pid: navigate(f"/preparations/{pid}"),
+                )
+            )
+        elif len(segments) == 2 and segments[0] == "preparations":
+            prep_id = segments[1]
+            page.views.append(
+                build_preparations_view(
+                    page,
+                    db,
+                    storage,
+                    file_picker,
+                    on_back=lambda: navigate("/"),
+                    on_refresh=render_route,
+                    on_open_preparation=lambda pid: navigate(f"/preparations/{pid}"),
+                )
+            )
+            page.views.append(
+                build_preparation_detail_view(
+                    page,
+                    db,
+                    storage,
+                    file_picker,
+                    prep_id,
+                    on_back=lambda: navigate("/preparations"),
+                    on_refresh=render_route,
+                    on_open_tasting=lambda tid: navigate(f"/tastings/{tid}"),
+                )
+            )
+        elif segments == ["coffees", "new"]:
             page.views.append(
                 build_coffee_editor_view(
                     page,
@@ -247,6 +287,7 @@ async def main(page: ft.Page) -> None:
                     on_edit=lambda tid: navigate(f"/tastings/{tid}/edit"),
                     on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
                     on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
+                    on_open_preparation=lambda pid: navigate(f"/preparations/{pid}"),
                 )
             )
         elif len(segments) == 3 and segments[0] == "tastings" and segments[2] == "edit":
@@ -262,6 +303,7 @@ async def main(page: ft.Page) -> None:
                     on_edit=lambda tid: navigate(f"/tastings/{tid}/edit"),
                     on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
                     on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
+                    on_open_preparation=lambda pid: navigate(f"/preparations/{pid}"),
                 )
             )
             page.views.append(

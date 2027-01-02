@@ -14,7 +14,9 @@ from coffeelog.views._widgets import (
     context_display_label,
     context_icon,
     flavour_badges,
+    format_brew_serving_summary,
     format_tasted_at,
+    preparation_icon_avatar,
     rating_stars,
     responsive_body,
     roaster_logo_avatar,
@@ -27,13 +29,36 @@ from coffeelog.views.release_notes_dialog import (
 
 def _build_tasting_card(
     item: TastingWithCoffee,
+    storage: PhotoStorage | None,
     on_open_tasting: Callable[[str], None],
 ) -> ft.Card:
     tasting = item.tasting
+    serving_summary = format_brew_serving_summary(
+        tasting.brew_method,
+        tasting.serving_style,
+        tasting.temperature,
+        tasting.milk,
+        preparation_name=item.preparation_name,
+    )
     meta_parts = [context_display_label(tasting.context_type)]
-    if tasting.brew_method:
-        meta_parts.append(tasting.brew_method)
+    if serving_summary:
+        meta_parts.append(serving_summary)
     meta_parts.append(tasting.place_label)
+
+    meta_leading: ft.Control
+    if item.preparation_icon_key or item.preparation_icon_rel_path:
+        meta_leading = preparation_icon_avatar(
+            storage,
+            item.preparation_icon_key,
+            item.preparation_icon_rel_path,
+            size=20,
+        )
+    else:
+        meta_leading = ft.Icon(
+            context_icon(tasting.context_type),
+            size=15,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+        )
 
     details: list[ft.Control] = [
         ft.Row(
@@ -68,16 +93,14 @@ def _build_tasting_card(
         ),
         ft.Row(
             spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                ft.Icon(
-                    context_icon(tasting.context_type),
-                    size=15,
-                    color=ft.Colors.ON_SURFACE_VARIANT,
-                ),
+                meta_leading,
                 ft.Text(
                     " · ".join(meta_parts),
                     size=13,
                     color=ft.Colors.ON_SURFACE_VARIANT,
+                    expand=True,
                 ),
             ],
         ),
@@ -335,6 +358,7 @@ def build_journal_view(
     storage: PhotoStorage | None = None,
     on_open_roaster: Callable[[str], None] | None = None,
     on_open_origin: Callable[[str], None] | None = None,
+    on_open_preparations: Callable[[], None] | None = None,
     on_new_coffee: Callable[[], None] | None = None,
     on_new_roaster: Callable[[], None] | None = None,
     on_new_origin: Callable[[], None] | None = None,
@@ -378,7 +402,7 @@ def build_journal_view(
                 body_column.controls.append(_empty_state(0, on_action=on_new_tasting))
             else:
                 body_column.controls.extend(
-                    _build_tasting_card(item, on_open_tasting) for item in recent
+                    _build_tasting_card(item, storage, on_open_tasting) for item in recent
                 )
         elif tab_index == 1:
             coffees = db.list_coffees_with_counts()
@@ -426,13 +450,32 @@ def build_journal_view(
 
     populate(active_tab)
 
-    appbar_actions: list[ft.Control] | None = None
+    appbar_actions: list[ft.Control] = []
+    if on_open_preparations is not None:
+        if is_compact_width(page.width):
+            appbar_actions.append(
+                ft.IconButton(
+                    icon=ft.Icons.COFFEE_MAKER_OUTLINED,
+                    tooltip="Preparation setups",
+                    on_click=lambda _: on_open_preparations(),
+                )
+            )
+        else:
+            appbar_actions.append(
+                ft.TextButton(
+                    content="Setups",
+                    icon=ft.Icons.COFFEE_MAKER_OUTLINED,
+                    on_click=lambda _: on_open_preparations(),
+                )
+            )
     if on_open_release_notes is not None:
-        appbar_actions = build_release_notes_actions(
-            version or "dev",
-            release_notes if release_notes is not None else ReleaseNotes(available=False),
-            is_compact=is_compact_width(page.width),
-            on_open=lambda _: on_open_release_notes(),
+        appbar_actions.extend(
+            build_release_notes_actions(
+                version or "dev",
+                release_notes if release_notes is not None else ReleaseNotes(available=False),
+                is_compact=is_compact_width(page.width),
+                on_open=lambda _: on_open_release_notes(),
+            )
         )
 
     return ft.View(
@@ -441,7 +484,7 @@ def build_journal_view(
         appbar=ft.AppBar(
             title=ft.Text("CoffeeLog"),
             center_title=False,
-            actions=appbar_actions,
+            actions=appbar_actions or None,
         ),
         floating_action_button=fab,
         navigation_bar=ft.NavigationBar(

@@ -5,12 +5,19 @@ from typing import Any, cast
 import pytest
 
 from coffeelog.models import (
+    BREW_METHODS,
+    MILK_OPTIONS,
     PROCESS_METHODS,
+    SERVING_STYLES,
+    SERVING_TEMPERATURES,
     Coffee,
     FlavourSelection,
     Origin,
+    Preparation,
     Roaster,
     TastingEntry,
+    default_icon_for_brew_method,
+    serving_styles_for_brew_method,
 )
 
 
@@ -112,3 +119,66 @@ def test_tasting_rejects_invalid_context_and_blank_place() -> None:
         TastingEntry(coffee_id="c1", place_label="Home", context_type="roastery", rating=3)
     with pytest.raises(ValueError, match="Place label"):
         TastingEntry(coffee_id="c1", place_label="  ", context_type="cafe", rating=3)
+
+
+def test_preparation_validates_fields_and_icon_keys() -> None:
+    prep = Preparation(
+        name="  Home Espresso  ",
+        brew_method="  Espresso ",
+        equipment="  Lelit Mara X ",
+        grinder="  Niche Zero  ",
+        notes="   ",
+        icon_key="ESPRESSO",
+    )
+    assert prep.name == "Home Espresso"
+    assert prep.brew_method == "Espresso"
+    assert prep.equipment == "Lelit Mara X"
+    assert prep.grinder == "Niche Zero"
+    assert prep.notes is None
+    assert prep.icon_key == "espresso"
+    assert default_icon_for_brew_method("Pour-over") == "pour_over"
+    assert default_icon_for_brew_method("Custom syphon") == "cafe"
+    assert "Ibrik / Turkish" in BREW_METHODS
+    assert "Cappuccino" in SERVING_STYLES
+    assert "Oat" in MILK_OPTIONS
+    assert SERVING_TEMPERATURES == ("Hot", "Iced")
+
+    with pytest.raises(ValueError, match="Preparation name"):
+        Preparation(name="   ", brew_method="Espresso")
+    with pytest.raises(ValueError, match="Brew method"):
+        Preparation(name="Home", brew_method="   ")
+    with pytest.raises(ValueError, match="icon_key"):
+        Preparation(name="Home", brew_method="Espresso", icon_key="invalid_key")
+
+
+def test_tasting_validates_serving_fields_and_prioritizes_styles() -> None:
+    entry = TastingEntry(
+        coffee_id="c1",
+        place_label="Home",
+        context_type="home",
+        rating=5,
+        preparation_id=" prep-1 ",
+        brew_method="Espresso",
+        serving_style="  Cappuccino  ",
+        temperature="iced",
+        milk="  Oat ",
+    )
+    assert entry.preparation_id == "prep-1"
+    assert entry.serving_style == "Cappuccino"
+    assert entry.temperature == "Iced"
+    assert entry.milk == "Oat"
+
+    with pytest.raises(ValueError, match="Temperature"):
+        TastingEntry(
+            coffee_id="c1",
+            place_label="Home",
+            context_type="home",
+            rating=4,
+            temperature="Lukewarm",
+        )
+
+    primary, secondary = serving_styles_for_brew_method("Espresso", custom_styles=["Shakerato"])
+    assert "Cappuccino" in primary
+    assert "Latte macchiato" in primary
+    assert "Shakerato" in secondary
+    assert "Over ice" in secondary
