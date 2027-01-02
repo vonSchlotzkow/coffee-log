@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    Added reusable Preparation setups (with brew method, equipment, grinder,
+    notes, and curated or custom icons), separated brewing method from
+    brew-aware serving styles (such as cappuccino, latte macchiato, or
+    espresso), and added optional Hot/Iced temperature and milk modifiers on
+    tasting entries.

@@ -14,6 +14,7 @@ from coffeelog.views._widgets import (
     context_display_label,
     context_icon,
     flavour_badges,
+    format_brew_serving_summary,
     format_tasted_at,
     origin_badges,
     rating_stars,
@@ -27,9 +28,15 @@ def _build_entry_card(
     entry: TastingEntry,
     on_open_tasting: Callable[[str], None],
 ) -> ft.Card:
+    serving_summary = format_brew_serving_summary(
+        entry.brew_method,
+        entry.serving_style,
+        entry.temperature,
+        entry.milk,
+    )
     meta_parts = [context_display_label(entry.context_type)]
-    if entry.brew_method:
-        meta_parts.append(entry.brew_method)
+    if serving_summary:
+        meta_parts.append(serving_summary)
     meta_parts.append(entry.place_label)
 
     controls: list[ft.Control] = [

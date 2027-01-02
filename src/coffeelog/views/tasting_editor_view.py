@@ -1,4 +1,4 @@
-"""Create/edit view for a tasting entry (with optional inline coffee creation)."""
+"""Create/edit view for a tasting entry (with inline coffee & preparation creation)."""
 
 from __future__ import annotations
 
@@ -13,16 +13,37 @@ from coffeelog.models import (
     BREW_METHODS,
     CONTEXT_LABELS,
     CONTEXT_TYPES,
+    MILK_OPTIONS,
+    SERVING_TEMPERATURES,
     Coffee,
     FlavourSelection,
+    Preparation,
     TastingEntry,
     new_id,
+    serving_styles_for_brew_method,
     utc_now_iso,
 )
 from coffeelog.storage import PhotoStorage, validate_photo_extension
 from coffeelog.taxonomy import FlavourTaxonomy
 from coffeelog.views._widgets import responsive_body, show_snack
 from coffeelog.views.coffee_editor_view import CoffeeMetadataForm
+from coffeelog.views.preparation_dialogs import open_preparation_dialog
+
+_NO_PREPARATION_KEY = "__none__"
+
+
+def _merge_unique(primary: tuple[str, ...], extra: list[str]) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in (*primary, *extra):
+        cleaned = (item or "").strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(cleaned)
+    return ordered
 
 
 def build_tasting_editor_view(
@@ -44,6 +65,9 @@ def build_tasting_editor_view(
     coffees = db.list_coffees()
     roasters_by_id = {roaster.id: roaster for roaster in db.list_roasters()}
     saved_places = db.list_place_labels()
+    saved_brew_methods = db.list_brew_methods()
+    saved_serving_styles = db.list_serving_styles()
+    saved_milk_options = db.list_milk_options()
 
     # ------------------------------------------------------------------
     # Coffee selector / inline new coffee creation
@@ -104,7 +128,7 @@ def build_tasting_editor_view(
     toggle_coffee_btn.on_click = handle_toggle_coffee
 
     # ------------------------------------------------------------------
-    # Preparation context & place label (no GPS)
+    # Preparation setup, brew method, serving style, modifiers & place
     # ------------------------------------------------------------------
     selected_context: list[str] = [existing.context_type if existing else "home"]
     context_control = ft.SegmentedButton(
@@ -120,16 +144,209 @@ def build_tasting_editor_view(
 
     context_control.on_change = handle_context_change
 
-    brew_dropdown = ft.Dropdown(
-        label="Brew method",
-        value=existing.brew_method if existing else None,
-        hint_text="Optional",
-        options=[ft.DropdownOption(key=method, text=method) for method in BREW_METHODS],
+    preparations_by_id: dict[str, Preparation] = {}
+    prep_dropdown = ft.Dropdown(
+        label="Preparation setup (optional)",
+        value=existing.preparation_id
+        if existing and existing.preparation_id
+        else _NO_PREPARATION_KEY,
+        expand=True,
     )
+    brew_method_field = ft.TextField(
+        label="Brew method",
+        value=existing.brew_method if existing and existing.brew_method else "",
+        hint_text="e.g., Espresso, Pour-over, Moka pot",
+    )
+    serving_style_field = ft.TextField(
+        label="Serving style",
+        value=existing.serving_style if existing and existing.serving_style else "",
+        hint_text="e.g., Espresso, Cappuccino, Latte macchiato, Black",
+    )
+    serving_primary_row = ft.Row(wrap=True, spacing=6, run_spacing=6)
+    serving_secondary_row = ft.Row(wrap=True, spacing=6, run_spacing=6, visible=False)
+    show_more_styles = {"value": False}
+    toggle_more_styles_btn = ft.TextButton(content="More serving styles", visible=False)
+
+    def _refresh_serving_chips() -> None:
+        primary, secondary = serving_styles_for_brew_method(
+            brew_method_field.value,
+            custom_styles=saved_serving_styles,
+        )
+        serving_primary_row.controls = [
+            ft.Chip(
+                label=style,
+                on_click=lambda _, value=style: _set_serving_style(value),
+            )
+            for style in primary
+        ]
+        serving_secondary_row.controls = [
+            ft.Chip(
+                label=style,
+                on_click=lambda _, value=style: _set_serving_style(value),
+            )
+            for style in secondary
+        ]
+        toggle_more_styles_btn.visible = bool(secondary)
+        serving_secondary_row.visible = bool(secondary) and show_more_styles["value"]
+        toggle_more_styles_btn.content = (
+            "Hide extra styles" if show_more_styles["value"] else "More serving styles"
+        )
+
+    def _toggle_more_styles(_: object = None) -> None:
+        show_more_styles["value"] = not show_more_styles["value"]
+        _refresh_serving_chips()
+        page.update()
+
+    toggle_more_styles_btn.on_click = _toggle_more_styles
+
+    def _set_serving_style(value: str) -> None:
+        serving_style_field.value = value
+        page.update()
+
+    def _refresh_preparations(*, select_id: str | None = None) -> None:
+        preparations_by_id.clear()
+        preps = db.list_preparations()
+        for prep in preps:
+            preparations_by_id[prep.id] = prep
+        options: list[ft.DropdownOption] = [
+            ft.DropdownOption(key=_NO_PREPARATION_KEY, text="None (brew method only)"),
+            *(
+                ft.DropdownOption(
+                    key=prep.id,
+                    text=f"{prep.name} ({prep.brew_method})",
+                )
+                for prep in preps
+            ),
+        ]
+        prep_dropdown.options = options
+        valid_keys = {opt.key for opt in options}
+        if select_id and select_id in valid_keys:
+            prep_dropdown.value = select_id
+        else:
+            prep_dropdown.value = _NO_PREPARATION_KEY
+
+    def _handle_prep_change(_: object = None) -> None:
+        selected_id = prep_dropdown.value
+        if selected_id and selected_id != _NO_PREPARATION_KEY:
+            prep = preparations_by_id.get(selected_id)
+            if prep is not None:
+                brew_method_field.value = prep.brew_method
+                _refresh_serving_chips()
+                page.update()
+
+    prep_dropdown.on_select = _handle_prep_change
+
+    def _clear_divergent_preparation() -> None:
+        selected_id = prep_dropdown.value
+        if not selected_id or selected_id == _NO_PREPARATION_KEY:
+            return
+        prep = preparations_by_id.get(selected_id)
+        if prep is None:
+            prep_dropdown.value = _NO_PREPARATION_KEY
+            return
+        current_brew = (brew_method_field.value or "").strip()
+        if current_brew.casefold() != prep.brew_method.casefold():
+            prep_dropdown.value = _NO_PREPARATION_KEY
+
+    def _set_brew_method(value: str) -> None:
+        brew_method_field.value = value
+        _clear_divergent_preparation()
+        _refresh_serving_chips()
+        page.update()
+
+    def _on_brew_method_change(_: object = None) -> None:
+        _clear_divergent_preparation()
+        _refresh_serving_chips()
+        page.update()
+
+    brew_method_field.on_change = _on_brew_method_change
+
+    def _open_new_preparation(_: object = None) -> None:
+        def _on_saved(prep: Preparation) -> None:
+            _refresh_preparations(select_id=prep.id)
+            brew_method_field.value = prep.brew_method
+            _refresh_serving_chips()
+            page.update()
+
+        open_preparation_dialog(
+            page,
+            db,
+            storage,
+            file_picker,
+            on_saved=_on_saved,
+        )
+
+    new_prep_btn = ft.TextButton(content="+ New setup", on_click=_open_new_preparation)
+    _refresh_preparations(select_id=prep_dropdown.value)
+
+    brew_chips_row = ft.Row(
+        wrap=True,
+        spacing=6,
+        run_spacing=6,
+        controls=[
+            ft.Chip(
+                label=method,
+                on_click=lambda _, value=method: _set_brew_method(value),
+            )
+            for method in _merge_unique(BREW_METHODS, saved_brew_methods)
+        ],
+    )
+    _refresh_serving_chips()
+
+    # Optional temperature (Hot / Iced) and milk modifiers
+    selected_temperature: dict[str, str | None] = {
+        "value": existing.temperature if existing else None
+    }
+    temperature_chips_row = ft.Row(wrap=True, spacing=6, run_spacing=6)
+
+    def _toggle_temperature(temp: str) -> None:
+        selected_temperature["value"] = None if selected_temperature["value"] == temp else temp
+        _render_temperature_chips()
+        page.update()
+
+    def _render_temperature_chips() -> None:
+        temperature_chips_row.controls = [
+            ft.Chip(
+                label=temp,
+                leading=ft.Icon(
+                    ft.Icons.WHATSHOT if temp == "Hot" else ft.Icons.AC_UNIT,
+                    size=16,
+                ),
+                selected=selected_temperature["value"] == temp,
+                on_click=lambda _, t=temp: _toggle_temperature(t),
+            )
+            for temp in SERVING_TEMPERATURES
+        ]
+
+    _render_temperature_chips()
+
+    milk_field = ft.TextField(
+        label="Milk (optional)",
+        value=existing.milk if existing and existing.milk else "",
+        hint_text="e.g., None, Dairy, Oat, Soy, Almond",
+    )
+
+    def _set_milk(value: str) -> None:
+        milk_field.value = value
+        page.update()
+
+    milk_chips_row = ft.Row(
+        wrap=True,
+        spacing=6,
+        run_spacing=6,
+        controls=[
+            ft.Chip(
+                label=option,
+                on_click=lambda _, value=option: _set_milk(value),
+            )
+            for option in _merge_unique(MILK_OPTIONS, saved_milk_options)
+        ],
+    )
+
     prep_notes_field = ft.TextField(
         label="Preparation notes",
         value=existing.prep_notes if existing and existing.prep_notes else "",
-        hint_text="e.g., 15g / 250g V60, 93°C or flat white",
+        hint_text="e.g., 15g / 250g V60, 93°C or extra shot",
         multiline=True,
         min_lines=1,
         max_lines=3,
@@ -423,6 +640,16 @@ def build_tasting_editor_view(
                 raw_existing = photo_state["existing_rel_path"]
                 photo_rel_path = raw_existing if isinstance(raw_existing, str) else None
 
+            raw_prep_id = prep_dropdown.value
+            preparation_id = (
+                None if not raw_prep_id or raw_prep_id == _NO_PREPARATION_KEY else raw_prep_id
+            )
+            brew_value = brew_method_field.value
+            if preparation_id and not (brew_value or "").strip():
+                linked_prep = preparations_by_id.get(preparation_id)
+                if linked_prep is not None:
+                    brew_value = linked_prep.brew_method
+
             now = utc_now_iso()
             entry = TastingEntry(
                 id=target_tasting_id,
@@ -430,7 +657,11 @@ def build_tasting_editor_view(
                 tasted_at=existing.tasted_at if existing else now,
                 place_label=place_field.value or "",
                 context_type=selected_context[0],
-                brew_method=brew_dropdown.value,
+                preparation_id=preparation_id,
+                brew_method=brew_value,
+                serving_style=serving_style_field.value,
+                temperature=selected_temperature["value"],
+                milk=milk_field.value,
                 prep_notes=prep_notes_field.value,
                 rating=int(rating_state["value"]),
                 impressions=impressions_field.value,
@@ -510,9 +741,38 @@ def build_tasting_editor_view(
                 content=ft.Column(
                     spacing=10,
                     controls=[
-                        ft.Text("Preparation & Place", size=15, weight=ft.FontWeight.W_600),
+                        ft.Text(
+                            "Preparation, Serving & Place", size=15, weight=ft.FontWeight.W_600
+                        ),
                         context_control,
-                        brew_dropdown,
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                            controls=[prep_dropdown, new_prep_btn],
+                        ),
+                        brew_method_field,
+                        brew_chips_row,
+                        ft.Divider(height=1),
+                        serving_style_field,
+                        serving_primary_row,
+                        toggle_more_styles_btn,
+                        serving_secondary_row,
+                        ft.Row(
+                            spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Text(
+                                    "Temperature",
+                                    size=13,
+                                    color=ft.Colors.ON_SURFACE_VARIANT,
+                                ),
+                                temperature_chips_row,
+                            ],
+                        ),
+                        milk_field,
+                        milk_chips_row,
+                        ft.Divider(height=1),
                         prep_notes_field,
                         place_field,
                         place_chips_row,

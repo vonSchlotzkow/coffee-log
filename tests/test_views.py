@@ -16,6 +16,8 @@ from coffeelog.views.coffee_detail_view import build_coffee_detail_view
 from coffeelog.views.coffee_editor_view import build_coffee_editor_view
 from coffeelog.views.journal_view import build_journal_view
 from coffeelog.views.origin_detail_view import build_origin_detail_view
+from coffeelog.views.preparation_detail_view import build_preparation_detail_view
+from coffeelog.views.preparations_view import build_preparations_view
 from coffeelog.views.release_notes_dialog import build_release_notes_dialog
 from coffeelog.views.roaster_detail_view import build_roaster_detail_view
 from coffeelog.views.tasting_detail_view import build_tasting_detail_view
@@ -880,12 +882,15 @@ def test_main_sets_version_title_wires_dialog_and_handles_resize(
     assert page.title == "CoffeeLog v0.4.0.dev2"
     assert len(page.views) == 1
     assert isinstance(page.views[0].appbar, ft.AppBar)
-    assert len(page.views[0].appbar.actions or []) == 2
+    assert len(page.views[0].appbar.actions or []) == 3
 
     # Clicking version button opens dialog; Close invokes pop_dialog
     actions = page.views[0].appbar.actions
     assert actions is not None
-    _invoke_handler(actions[1].on_click)
+    assert isinstance(actions[0], ft.TextButton)
+    assert actions[0].content == "Setups"
+    assert isinstance(actions[2], ft.TextButton)
+    _invoke_handler(actions[2].on_click)
     page.show_dialog.assert_called_once()
     dialog = page.show_dialog.call_args.args[0]
     assert isinstance(dialog, ft.AlertDialog)
@@ -898,12 +903,13 @@ def test_main_sets_version_title_wires_dialog_and_handles_resize(
     page.on_resize(MagicMock())
     page.update.assert_not_called()
 
-    # Crossing breakpoint on "/" re-renders to compact single icon button
+    # Crossing breakpoint on "/" re-renders to compact Setups + release-notes icon buttons
     page.width = 400
     page.on_resize(MagicMock())
     page.update.assert_called_once()
-    assert len(page.views[0].appbar.actions or []) == 1
+    assert len(page.views[0].appbar.actions or []) == 2
     assert isinstance(page.views[0].appbar.actions[0], ft.IconButton)
+    assert isinstance(page.views[0].appbar.actions[1], ft.IconButton)
 
     # Crossing breakpoint while on editor route does not disrupt open form
     page.route = "/tastings/new"
@@ -912,8 +918,10 @@ def test_main_sets_version_title_wires_dialog_and_handles_resize(
     page.on_resize(MagicMock())
     page.update.assert_not_called()
 
-    # Routing to /coffees/new, /roasters/<id>, and /origins/<id> works cleanly
+    # Routing to /preparations, /coffees/new, /roasters/<id>, and /origins/<id> works cleanly
     for route, expected_depth in (
+        ("/preparations", 2),
+        ("/preparations/missing", 3),
         ("/coffees/new", 2),
         ("/roasters/missing", 2),
         ("/origins/missing", 2),
@@ -922,3 +930,206 @@ def test_main_sets_version_title_wires_dialog_and_handles_resize(
         page.on_route_change(MagicMock())
         assert len(page.views) == expected_depth
         assert page.views[-1].route == route
+
+
+def test_preparations_views_edit_custom_icon_and_safe_unlink(tmp_path: Path) -> None:
+    async def _run() -> None:
+        storage = AppStorage(tmp_path / "data")
+        storage.ensure_dirs()
+        db = CoffeeJournalDB(storage.db_path)
+        page = _make_fake_page()
+        picker = MagicMock(spec=ft.FilePicker)
+
+        icon_bytes = b"\x89PNGprep-icon"
+        picker.pick_files = AsyncMock(
+            return_value=[
+                ft.FilePickerFile(
+                    id=1,
+                    name="machine.png",
+                    size=len(icon_bytes),
+                    path=None,
+                    bytes=icon_bytes,
+                )
+            ]
+        )
+
+        # Empty preparations list -> add setup via FAB with custom icon bytes
+        refreshed: list[bool] = []
+        list_view = build_preparations_view(
+            page,
+            db,
+            storage,
+            picker,
+            on_back=lambda: None,
+            on_refresh=lambda: refreshed.append(True),
+            on_open_preparation=lambda _: None,
+        )
+        assert isinstance(list_view.floating_action_button, ft.FloatingActionButton)
+        _invoke_handler(list_view.floating_action_button.on_click)
+        add_dlg = page.show_dialog.call_args.args[0]
+        assert isinstance(add_dlg, ft.AlertDialog)
+        p_fields, p_buttons, _, _ = _collect_controls(add_dlg)
+        p_fields["Setup name *"].value = "Home Espresso"
+        p_fields["Brew method *"].value = "Espresso"
+        p_fields["Equipment / Brewer"].value = "Lelit Mara X"
+        await p_buttons["Choose custom icon"].on_click(MagicMock())
+        await p_buttons["Save"].on_click(MagicMock())
+        assert refreshed == [True]
+
+        preps = db.list_preparations()
+        assert len(preps) == 1
+        prep = preps[0]
+        assert prep.icon_rel_path is not None
+        assert storage.read_photo_bytes(prep.icon_rel_path) == icon_bytes
+
+        # Link a tasting to this preparation and open detail view
+        coffee = db.create_coffee(Coffee(name="House Espresso"))
+        tasting = db.create_tasting(
+            TastingEntry(
+                coffee_id=coffee.id,
+                place_label="Home",
+                context_type="home",
+                preparation_id=prep.id,
+                brew_method="Espresso",
+                serving_style="Cappuccino",
+                temperature="Hot",
+                milk="Oat",
+                rating=5,
+            )
+        )
+
+        backed: list[bool] = []
+        detail_view = build_preparation_detail_view(
+            page,
+            db,
+            storage,
+            picker,
+            prep.id,
+            on_back=lambda: backed.append(True),
+            on_refresh=lambda: None,
+            on_open_tasting=lambda _: None,
+        )
+        _, _, detail_images, _ = _collect_controls(detail_view)
+        assert len(detail_images) == 1
+        assert detail_images[0].src == icon_bytes
+
+        # Delete setup -> removes custom icon, unlinks tasting, preserves brew_method & serving
+        assert isinstance(detail_view.appbar, ft.AppBar)
+        assert detail_view.appbar.actions is not None
+        delete_btn = detail_view.appbar.actions[1]
+        assert isinstance(delete_btn, ft.IconButton)
+        _invoke_handler(delete_btn.on_click)
+        confirm_dlg = page.show_dialog.call_args.args[0]
+        assert isinstance(confirm_dlg, ft.AlertDialog)
+        _, c_buttons, _, _ = _collect_controls(confirm_dlg)
+        await c_buttons["Delete"].on_click(MagicMock())
+
+        assert db.get_preparation(prep.id) is None
+        assert storage.read_photo_bytes(prep.icon_rel_path) is None
+        kept = db.get_tasting(tasting.id)
+        assert kept is not None
+        assert kept.preparation_id is None
+        assert kept.brew_method == "Espresso"
+        assert kept.serving_style == "Cappuccino"
+        assert backed == [True]
+
+    asyncio.run(_run())
+
+
+def test_tasting_editor_inline_preparation_brew_serving_and_modifiers(tmp_path: Path) -> None:
+    async def _run() -> None:
+        storage = AppStorage(tmp_path / "data")
+        storage.ensure_dirs()
+        db = CoffeeJournalDB(storage.db_path)
+        taxonomy = load_taxonomy()
+        page = _make_fake_page()
+        picker = MagicMock(spec=ft.FilePicker)
+
+        coffee = db.create_coffee(Coffee(name="El Paraiso"))
+
+        # 1. Home tasting using inline "+ New setup" -> Espresso -> Latte macchiato (Iced, Oat)
+        saved_ids: list[str] = []
+        editor = build_tasting_editor_view(
+            page,
+            db,
+            storage,
+            taxonomy,
+            picker,
+            route="/tastings/new",
+            on_saved=saved_ids.append,
+            on_cancel=lambda: None,
+        )
+        text_fields, buttons, _, _ = _collect_controls(editor)
+        _invoke_handler(buttons["+ New setup"].on_click)
+        prep_dlg = page.show_dialog.call_args.args[0]
+        assert isinstance(prep_dlg, ft.AlertDialog)
+        pf, pb, _, _ = _collect_controls(prep_dlg)
+        pf["Setup name *"].value = "Home Espresso"
+        pf["Brew method *"].value = "Espresso"
+        await pb["Save"].on_click(MagicMock())
+
+        # Brew method synced automatically and Espresso serving styles are prioritized
+        assert text_fields["Brew method"].value == "Espresso"
+        _, _, _, chips = _collect_controls(editor)
+        chip_by_label = {str(chip.label): chip for chip in chips}
+        assert "Cappuccino" in chip_by_label
+        assert "Latte macchiato" in chip_by_label
+        _invoke_handler(chip_by_label["Latte macchiato"].on_click)
+        _invoke_handler(chip_by_label["Iced"].on_click)
+        _invoke_handler(chip_by_label["Oat"].on_click)
+        text_fields["Place label *"].value = "Home"
+
+        await buttons["Save tasting"].on_click(MagicMock())
+        assert len(saved_ids) == 1
+        home_entry = db.get_tasting(saved_ids[0])
+        assert home_entry is not None
+        assert home_entry.preparation_id is not None
+        assert home_entry.brew_method == "Espresso"
+        assert home_entry.serving_style == "Latte macchiato"
+        assert home_entry.temperature == "Iced"
+        assert home_entry.milk == "Oat"
+
+        # 2. Cafe quick log without selecting any preparation setup (custom serving style)
+        cafe_ids: list[str] = []
+        cafe_editor = build_tasting_editor_view(
+            page,
+            db,
+            storage,
+            taxonomy,
+            picker,
+            route="/tastings/new",
+            preselected_coffee_id=coffee.id,
+            on_saved=cafe_ids.append,
+            on_cancel=lambda: None,
+        )
+        cf, cb, _, c_chips = _collect_controls(cafe_editor)
+        espresso_brew_chip = next(chip for chip in c_chips if str(chip.label) == "Espresso")
+        _invoke_handler(espresso_brew_chip.on_click)
+        cf["Serving style"].value = "Cappuccino"
+        cf["Place label *"].value = "Bonanza Café"
+        await cb["Save tasting"].on_click(MagicMock())
+
+        assert len(cafe_ids) == 1
+        cafe_entry = db.get_tasting(cafe_ids[0])
+        assert cafe_entry is not None
+        assert cafe_entry.preparation_id is None
+        assert cafe_entry.brew_method == "Espresso"
+        assert cafe_entry.serving_style == "Cappuccino"
+        assert cafe_entry.temperature is None
+        assert cafe_entry.milk is None
+
+        # Detail view renders cleanly for both tasting entries
+        for tid in (home_entry.id, cafe_entry.id):
+            detail = build_tasting_detail_view(
+                page,
+                db,
+                storage,
+                tid,
+                on_back=lambda: None,
+                on_open_coffee=lambda _: None,
+                on_edit=lambda _: None,
+                on_open_preparation=lambda _: None,
+            )
+            assert isinstance(detail, ft.View)
+
+    asyncio.run(_run())
