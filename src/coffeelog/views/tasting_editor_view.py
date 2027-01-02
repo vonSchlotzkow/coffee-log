@@ -13,7 +13,6 @@ from coffeelog.models import (
     BREW_METHODS,
     CONTEXT_LABELS,
     CONTEXT_TYPES,
-    ROAST_LEVELS,
     Coffee,
     FlavourSelection,
     TastingEntry,
@@ -23,6 +22,7 @@ from coffeelog.models import (
 from coffeelog.storage import PhotoStorage, validate_photo_extension
 from coffeelog.taxonomy import FlavourTaxonomy
 from coffeelog.views._widgets import responsive_body, show_snack
+from coffeelog.views.coffee_editor_view import CoffeeMetadataForm
 
 
 def build_tasting_editor_view(
@@ -42,6 +42,7 @@ def build_tasting_editor_view(
     existing = db.get_tasting(tasting_id) if tasting_id else None
     is_editing = existing is not None
     coffees = db.list_coffees()
+    roasters_by_id = {roaster.id: roaster for roaster in db.list_roasters()}
     saved_places = db.list_place_labels()
 
     # ------------------------------------------------------------------
@@ -55,42 +56,31 @@ def build_tasting_editor_view(
     else:
         initial_coffee_id = coffees[0].id if coffees else None
 
+    def _coffee_option_label(coffee: Coffee) -> str:
+        roaster = roasters_by_id.get(coffee.roaster_id) if coffee.roaster_id else None
+        return f"{coffee.name} ({roaster.name})" if roaster else coffee.name
+
     coffee_dropdown = ft.Dropdown(
         label="Coffee *",
         value=initial_coffee_id,
         expand=True,
         options=[
-            ft.DropdownOption(
-                key=coffee.id,
-                text=f"{coffee.name} ({coffee.roaster})" if coffee.roaster else coffee.name,
-            )
+            ft.DropdownOption(key=coffee.id, text=_coffee_option_label(coffee))
             for coffee in coffees
         ],
     )
-    new_coffee_name = ft.TextField(label="Coffee name *", hint_text="e.g., Ethiopia Worka Sakaro")
-    new_coffee_roaster = ft.TextField(label="Roaster", hint_text="Optional")
-    new_coffee_origin = ft.TextField(label="Origin", hint_text="Optional")
-    new_coffee_process = ft.TextField(label="Process", hint_text="Optional (washed, natural, ...)")
-    new_coffee_roast = ft.Dropdown(
-        label="Roast level",
-        options=[ft.DropdownOption(key=level, text=level) for level in ROAST_LEVELS],
-    )
 
+    inline_coffee_form = CoffeeMetadataForm(
+        page,
+        db,
+        storage,
+        file_picker,
+        include_notes=False,
+    )
     new_coffee_section = ft.Column(
         spacing=8,
         visible=creating_new_coffee,
-        controls=[
-            new_coffee_name,
-            new_coffee_roaster,
-            ft.Row(
-                spacing=8,
-                controls=[
-                    ft.Container(expand=True, content=new_coffee_origin),
-                    ft.Container(expand=True, content=new_coffee_process),
-                ],
-            ),
-            new_coffee_roast,
-        ],
+        controls=[inline_coffee_form.container],
     )
     coffee_picker_section = ft.Column(
         spacing=8,
@@ -403,13 +393,7 @@ def build_tasting_editor_view(
 
         try:
             if creating_new_coffee:
-                coffee_to_create = Coffee(
-                    name=new_coffee_name.value or "",
-                    roaster=new_coffee_roaster.value,
-                    origin=new_coffee_origin.value,
-                    process=new_coffee_process.value,
-                    roast_level=new_coffee_roast.value,
-                )
+                coffee_to_create = inline_coffee_form.build_coffee()
                 created_coffee = db.create_coffee(coffee_to_create)
                 coffee_id = created_coffee.id
             else:

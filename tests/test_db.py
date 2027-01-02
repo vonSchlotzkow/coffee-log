@@ -6,7 +6,49 @@ from pathlib import Path
 import pytest
 
 from coffeelog.db import SCHEMA_VERSION, CoffeeJournalDB
-from coffeelog.models import Coffee, FlavourSelection, TastingEntry
+from coffeelog.models import Coffee, FlavourSelection, Origin, Roaster, TastingEntry
+
+_LEGACY_V1_SQL = """
+CREATE TABLE coffees (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    roaster TEXT,
+    origin TEXT,
+    process TEXT,
+    roast_level TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE tasting_entries (
+    id TEXT PRIMARY KEY,
+    coffee_id TEXT NOT NULL,
+    tasted_at TEXT NOT NULL,
+    place_label TEXT NOT NULL,
+    context_type TEXT NOT NULL CHECK (context_type IN ('home', 'cafe', 'other')),
+    brew_method TEXT,
+    prep_notes TEXT,
+    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    impressions TEXT,
+    photo_rel_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (coffee_id) REFERENCES coffees (id) ON DELETE CASCADE
+);
+
+CREATE TABLE tasting_flavours (
+    tasting_id TEXT NOT NULL,
+    taxonomy_version TEXT NOT NULL,
+    category_key TEXT NOT NULL,
+    descriptor_key TEXT NOT NULL,
+    category_label TEXT NOT NULL,
+    descriptor_label TEXT NOT NULL,
+    PRIMARY KEY (tasting_id, taxonomy_version, category_key, descriptor_key),
+    FOREIGN KEY (tasting_id) REFERENCES tasting_entries (id) ON DELETE CASCADE
+);
+PRAGMA user_version = 1;
+"""
 
 
 def test_schema_init_is_idempotent_and_sets_user_version(tmp_path: Path) -> None:
@@ -56,9 +98,174 @@ def test_db_enforces_rating_check_and_foreign_keys(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_roasters_origins_blends_and_safe_unlink_deletion(tmp_path: Path) -> None:
+    db = CoffeeJournalDB(tmp_path / "coffeelog.db")
+
+    barn = db.create_roaster(
+        Roaster(
+            name="The Barn",
+            location="Berlin, Germany",
+            logo_rel_path="logos/barn.png",
+            website="https://thebarn.de",
+            notes="Light specialty roaster",
+        )
+    )
+    ethiopia = db.create_origin(
+        Origin(
+            country="Ethiopia",
+            region="Yirgacheffe",
+            producer="Worka Sakaro",
+            altitude="2000m",
+        )
+    )
+    brazil = db.create_origin(Origin(country="Brazil", region="Minas Gerais"))
+
+    # Unknown origin, single origin, and multi-origin blend
+    unknown_coffee = db.create_coffee(Coffee(name="House Mystery", process="Washed"))
+    single_coffee = db.create_coffee(
+        Coffee(
+            name="Worka Sakaro",
+            roaster_id=barn.id,
+            origin_ids=(ethiopia.id,),
+            process="Anaerobic",
+        )
+    )
+    blend_coffee = db.create_coffee(
+        Coffee(
+            name="Espresso Blend",
+            roaster_id=barn.id,
+            origin_ids=(brazil.id, ethiopia.id),
+            process="Thermal shock",
+        )
+    )
+    tasting = db.create_tasting(
+        TastingEntry(
+            coffee_id=blend_coffee.id,
+            place_label="Home",
+            context_type="home",
+            rating=5,
+        )
+    )
+
+    loaded_unknown = db.get_coffee(unknown_coffee.id)
+    assert loaded_unknown is not None
+    assert loaded_unknown.roaster_id is None
+    assert loaded_unknown.origin_ids == ()
+
+    loaded_blend = db.get_coffee(blend_coffee.id)
+    assert loaded_blend is not None
+    assert loaded_blend.origin_ids == (brazil.id, ethiopia.id)
+
+    assert db.list_roasters_with_counts() == [(barn, 2)]
+    assert [c.id for c, _ in db.list_coffees_for_roaster(barn.id)] == [
+        blend_coffee.id,
+        single_coffee.id,
+    ]
+    assert [c.id for c, _ in db.list_coffees_for_origin(ethiopia.id)] == [
+        blend_coffee.id,
+        single_coffee.id,
+    ]
+    assert db.list_process_methods() == ["Anaerobic", "Thermal shock", "Washed"]
+
+    recent = db.list_recent_tastings()
+    assert recent[0].coffee_roaster == "The Barn"
+    assert recent[0].coffee_roaster_logo_rel_path == "logos/barn.png"
+
+    # Update roaster logo returns previous logo path
+    barn.logo_rel_path = "logos/barn-new.webp"
+    _, removed_logo = db.update_roaster(barn)
+    assert removed_logo == "logos/barn.png"
+
+    # Deleting roaster unlinks coffees and returns logo path without deleting coffees/tastings
+    deleted_logo = db.delete_roaster(barn.id)
+    assert deleted_logo == "logos/barn-new.webp"
+    assert db.get_roaster(barn.id) is None
+    reloaded_single = db.get_coffee(single_coffee.id)
+    assert reloaded_single is not None
+    assert reloaded_single.roaster_id is None
+    assert db.get_tasting(tasting.id) is not None
+
+    # Deleting one origin of a blend preserves the coffee, remaining origin, and tastings
+    assert db.delete_origin(brazil.id) is True
+    assert db.delete_origin(brazil.id) is False
+    reloaded_blend = db.get_coffee(blend_coffee.id)
+    assert reloaded_blend is not None
+    assert reloaded_blend.origin_ids == (ethiopia.id,)
+    assert db.get_tasting(tasting.id) is not None
+
+
+def test_v1_to_v2_migration_deduplicates_roasters_and_origins_losslessly(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy_v1.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_LEGACY_V1_SQL)
+    conn.execute(
+        """
+        INSERT INTO coffees (id, name, roaster, origin, process, roast_level, notes, created_at, updated_at)
+        VALUES
+          ('c1', 'Worka', 'The Barn', 'Ethiopia', 'Washed', 'Light', 'Floral', '2026-01-01T10:00:00+00:00', '2026-01-01T10:00:00+00:00'),
+          ('c2', 'Gatomboya', '  the barn ', 'Kenya', 'Natural', 'Medium', NULL, '2026-01-02T10:00:00+00:00', '2026-01-02T10:00:00+00:00'),
+          ('c3', 'House Cup', '   ', NULL, NULL, NULL, NULL, '2026-01-03T10:00:00+00:00', '2026-01-03T10:00:00+00:00')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO tasting_entries (
+            id, coffee_id, tasted_at, place_label, context_type, brew_method,
+            prep_notes, rating, impressions, photo_rel_path, created_at, updated_at
+        ) VALUES (
+            't1', 'c1', '2026-01-05T08:00:00+00:00', 'Home', 'home', 'Pour-over',
+            '15g/250g', 5, 'Great', 'photos/t1.jpg',
+            '2026-01-05T08:00:00+00:00', '2026-01-05T08:00:00+00:00'
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO tasting_flavours (
+            tasting_id, taxonomy_version, category_key, descriptor_key,
+            category_label, descriptor_label
+        ) VALUES ('t1', 'v1', 'fruity', 'citrus', 'Fruity', 'Citrus')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = CoffeeJournalDB(db_path)
+    assert db.get_user_version() == SCHEMA_VERSION
+
+    roasters = db.list_roasters()
+    assert len(roasters) == 1
+    assert roasters[0].name == "The Barn"
+
+    origins = db.list_origins()
+    assert [o.country for o in origins] == ["Ethiopia", "Kenya"]
+    origin_by_country = {o.country: o for o in origins}
+
+    c1 = db.get_coffee("c1")
+    c2 = db.get_coffee("c2")
+    c3 = db.get_coffee("c3")
+    assert c1 is not None and c2 is not None and c3 is not None
+    assert c1.roaster_id == roasters[0].id
+    assert c2.roaster_id == roasters[0].id
+    assert c3.roaster_id is None
+    assert c1.origin_ids == (origin_by_country["Ethiopia"].id,)
+    assert c2.origin_ids == (origin_by_country["Kenya"].id,)
+    assert c3.origin_ids == ()
+
+    t1 = db.get_tasting("t1")
+    assert t1 is not None
+    assert t1.photo_rel_path == "photos/t1.jpg"
+    assert len(t1.flavours) == 1
+    assert t1.flavours[0].descriptor_label == "Citrus"
+
+
 def test_multiple_tastings_per_coffee_preserve_independent_contexts(tmp_path: Path) -> None:
     db = CoffeeJournalDB(tmp_path / "coffeelog.db")
-    coffee = db.create_coffee(Coffee(name="El Paraiso", roaster="Barn", origin="Colombia"))
+    barn = db.create_roaster(Roaster(name="Barn"))
+    colombia = db.create_origin(Origin(country="Colombia"))
+    coffee = db.create_coffee(
+        Coffee(name="El Paraiso", roaster_id=barn.id, origin_ids=(colombia.id,))
+    )
 
     citrus = FlavourSelection("v1", "fruity", "citrus", "Fruity", "Citrus")
     jasmine = FlavourSelection("v1", "floral", "jasmine", "Floral", "Jasmine")
@@ -110,6 +317,7 @@ def test_multiple_tastings_per_coffee_preserve_independent_contexts(tmp_path: Pa
     recent = db.list_recent_tastings()
     assert len(recent) == 2
     assert recent[0].coffee_name == "El Paraiso"
+    assert recent[0].coffee_roaster == "Barn"
     assert recent[0].tasting.id == cafe_tasting.id
 
 

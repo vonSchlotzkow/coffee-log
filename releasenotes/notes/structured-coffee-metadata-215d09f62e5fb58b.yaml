@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    Added reusable Roasters (with location, logo, website, and notes),
+    reusable Origins with multi-origin blend support, structured coffee
+    processing/fermentation presets, and dedicated Roasters and Origins tabs
+    with automatic migration of existing coffee entries.

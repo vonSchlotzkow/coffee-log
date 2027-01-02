@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 
 import flet as ft
 
-from coffeelog.models import CONTEXT_LABELS, FlavourSelection
+from coffeelog.models import CONTEXT_LABELS, FlavourSelection, Origin
+from coffeelog.storage import PhotoStorage
 
 CONTENT_MAX_WIDTH = 720
 
@@ -32,6 +33,88 @@ def context_icon(context_type: str) -> ft.IconData:
 
 def context_display_label(context_type: str) -> str:
     return CONTEXT_LABELS.get(context_type, context_type.title())
+
+
+def load_media_src(storage: PhotoStorage | None, rel_path: str | None) -> bytes | str | None:
+    """Resolve stored image bytes or local filesystem path for an ``ft.Image``."""
+    if storage is None or not rel_path:
+        return None
+    raw_bytes = storage.read_photo_bytes(rel_path)
+    if raw_bytes is not None:
+        return raw_bytes
+    resolved = storage.resolve_photo_path(rel_path)
+    if resolved is not None and resolved.is_file():
+        return str(resolved)
+    return None
+
+
+def roaster_logo_avatar(
+    storage: PhotoStorage | None,
+    logo_rel_path: str | None,
+    *,
+    size: int = 40,
+) -> ft.Control:
+    """Render a compact roaster logo thumbnail or a fallback icon container."""
+    src = load_media_src(storage, logo_rel_path)
+    if src is not None:
+        return ft.Container(
+            width=size,
+            height=size,
+            border_radius=ft.BorderRadius.all(8),
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            content=ft.Image(
+                src=src,
+                width=size,
+                height=size,
+                fit=ft.BoxFit.COVER,
+                error_content=ft.Icon(
+                    ft.Icons.STOREFRONT,
+                    size=max(16, size // 2),
+                    color=ft.Colors.PRIMARY,
+                ),
+            ),
+        )
+    return ft.Container(
+        width=size,
+        height=size,
+        border_radius=ft.BorderRadius.all(8),
+        alignment=ft.Alignment.CENTER,
+        bgcolor=ft.Colors.SECONDARY_CONTAINER,
+        content=ft.Icon(
+            ft.Icons.STOREFRONT,
+            size=max(16, size // 2),
+            color=ft.Colors.ON_SECONDARY_CONTAINER,
+        ),
+    )
+
+
+def origin_badges(
+    origins: Iterable[Origin],
+    *,
+    on_open_origin: Callable[[str], None] | None = None,
+) -> ft.Row:
+    """Render origin labels as compact badges or clickable chips."""
+    controls: list[ft.Control] = []
+    for origin in origins:
+        if on_open_origin is not None:
+            controls.append(
+                ft.Chip(
+                    label=origin.display_label,
+                    leading=ft.Icon(ft.Icons.PUBLIC, size=15),
+                    on_click=lambda _, oid=origin.id: on_open_origin(oid),
+                )
+            )
+        else:
+            controls.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+                    border_radius=ft.BorderRadius.all(12),
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                    content=ft.Text(origin.display_label, size=12),
+                )
+            )
+    return ft.Row(wrap=True, spacing=6, run_spacing=6, controls=controls)
 
 
 def rating_stars(rating: int, size: int = 16) -> ft.Row:

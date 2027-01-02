@@ -12,11 +12,15 @@ from coffeelog.storage import AppStorage, PhotoStorage
 from coffeelog.taxonomy import load_taxonomy
 from coffeelog.views._widgets import show_snack
 from coffeelog.views.coffee_detail_view import build_coffee_detail_view
+from coffeelog.views.coffee_editor_view import build_coffee_editor_view
 from coffeelog.views.journal_view import build_journal_view
+from coffeelog.views.metadata_dialogs import open_origin_dialog, open_roaster_dialog
+from coffeelog.views.origin_detail_view import build_origin_detail_view
 from coffeelog.views.release_notes_dialog import (
     build_release_notes_dialog,
     is_compact_width,
 )
+from coffeelog.views.roaster_detail_view import build_roaster_detail_view
 from coffeelog.views.tasting_detail_view import build_tasting_detail_view
 from coffeelog.views.tasting_editor_view import build_tasting_editor_view
 from coffeelog.web_store import WebJournalRepository, WebPhotoStorage, is_web_runtime
@@ -44,6 +48,14 @@ async def main(page: ft.Page) -> None:
             storage_warning = (
                 "Saved browser journal data could not be read and was reset for this session."
             )
+        elif web_db.migrated_from_v1:
+            try:
+                await web_db.persist()
+            except OSError:
+                storage_warning = (
+                    "Journal data was upgraded for this session, "
+                    "but saving the upgraded format to browser storage failed."
+                )
         db = web_db
         storage = web_storage
     else:
@@ -84,6 +96,22 @@ async def main(page: ft.Page) -> None:
         def set_journal_tab(index: int) -> None:
             state["journal_tab"] = index
 
+        def handle_new_roaster() -> None:
+            open_roaster_dialog(
+                page,
+                db,
+                storage,
+                file_picker,
+                on_saved=lambda _: render_route(),
+            )
+
+        def handle_new_origin() -> None:
+            open_origin_dialog(
+                page,
+                db,
+                on_saved=lambda _: render_route(),
+            )
+
         page.views.clear()
         page.views.append(
             build_journal_view(
@@ -94,6 +122,12 @@ async def main(page: ft.Page) -> None:
                 on_open_tasting=lambda tid: navigate(f"/tastings/{tid}"),
                 on_open_coffee=lambda cid: navigate(f"/coffees/{cid}"),
                 on_new_tasting=lambda: navigate("/tastings/new"),
+                storage=storage,
+                on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
+                on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
+                on_new_coffee=lambda: navigate("/coffees/new"),
+                on_new_roaster=handle_new_roaster,
+                on_new_origin=handle_new_origin,
                 version=version,
                 release_notes=release_notes,
                 on_open_release_notes=open_release_notes,
@@ -101,7 +135,19 @@ async def main(page: ft.Page) -> None:
         )
 
         segments = [seg for seg in path.split("/") if seg]
-        if len(segments) == 2 and segments[0] == "coffees":
+        if segments == ["coffees", "new"]:
+            page.views.append(
+                build_coffee_editor_view(
+                    page,
+                    db,
+                    storage,
+                    file_picker,
+                    route=raw_route,
+                    on_saved=lambda cid: navigate(f"/coffees/{cid}"),
+                    on_cancel=lambda: navigate("/"),
+                )
+            )
+        elif len(segments) == 2 and segments[0] == "coffees":
             coffee_id = segments[1]
             page.views.append(
                 build_coffee_detail_view(
@@ -113,6 +159,64 @@ async def main(page: ft.Page) -> None:
                     on_refresh=render_route,
                     on_open_tasting=lambda tid: navigate(f"/tastings/{tid}"),
                     on_log_tasting=lambda cid: navigate(f"/tastings/new?coffee_id={cid}"),
+                    on_edit=lambda cid: navigate(f"/coffees/{cid}/edit"),
+                    on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
+                    on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
+                )
+            )
+        elif len(segments) == 3 and segments[0] == "coffees" and segments[2] == "edit":
+            coffee_id = segments[1]
+            page.views.append(
+                build_coffee_detail_view(
+                    page,
+                    db,
+                    storage,
+                    coffee_id,
+                    on_back=lambda: navigate("/"),
+                    on_refresh=render_route,
+                    on_open_tasting=lambda tid: navigate(f"/tastings/{tid}"),
+                    on_log_tasting=lambda cid: navigate(f"/tastings/new?coffee_id={cid}"),
+                    on_edit=lambda cid: navigate(f"/coffees/{cid}/edit"),
+                    on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
+                    on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
+                )
+            )
+            page.views.append(
+                build_coffee_editor_view(
+                    page,
+                    db,
+                    storage,
+                    file_picker,
+                    route=raw_route,
+                    coffee_id=coffee_id,
+                    on_saved=lambda cid: navigate(f"/coffees/{cid}"),
+                    on_cancel=lambda: navigate(f"/coffees/{coffee_id}"),
+                )
+            )
+        elif len(segments) == 2 and segments[0] == "roasters":
+            roaster_id = segments[1]
+            page.views.append(
+                build_roaster_detail_view(
+                    page,
+                    db,
+                    storage,
+                    file_picker,
+                    roaster_id,
+                    on_back=lambda: navigate("/"),
+                    on_refresh=render_route,
+                    on_open_coffee=lambda cid: navigate(f"/coffees/{cid}"),
+                )
+            )
+        elif len(segments) == 2 and segments[0] == "origins":
+            origin_id = segments[1]
+            page.views.append(
+                build_origin_detail_view(
+                    page,
+                    db,
+                    origin_id,
+                    on_back=lambda: navigate("/"),
+                    on_refresh=render_route,
+                    on_open_coffee=lambda cid: navigate(f"/coffees/{cid}"),
                 )
             )
         elif segments == ["tastings", "new"]:
@@ -141,6 +245,8 @@ async def main(page: ft.Page) -> None:
                     on_back=lambda: navigate("/"),
                     on_open_coffee=lambda cid: navigate(f"/coffees/{cid}"),
                     on_edit=lambda tid: navigate(f"/tastings/{tid}/edit"),
+                    on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
+                    on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
                 )
             )
         elif len(segments) == 3 and segments[0] == "tastings" and segments[2] == "edit":
@@ -154,6 +260,8 @@ async def main(page: ft.Page) -> None:
                     on_back=lambda: navigate("/"),
                     on_open_coffee=lambda cid: navigate(f"/coffees/{cid}"),
                     on_edit=lambda tid: navigate(f"/tastings/{tid}/edit"),
+                    on_open_roaster=lambda rid: navigate(f"/roasters/{rid}"),
+                    on_open_origin=lambda oid: navigate(f"/origins/{oid}"),
                 )
             )
             page.views.append(

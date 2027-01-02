@@ -32,6 +32,16 @@ ROAST_LEVELS: tuple[str, ...] = (
     "Dark",
 )
 
+PROCESS_METHODS: tuple[str, ...] = (
+    "Washed",
+    "Natural",
+    "Honey",
+    "Anaerobic",
+    "Wet-hulled",
+    "Carbonic maceration",
+    "Decaf",
+)
+
 
 def new_id() -> str:
     """Return a new UUIDv4 string identifier."""
@@ -88,13 +98,66 @@ class FlavourSelection:
 
 
 @dataclass(slots=True)
-class Coffee:
-    """A coffee bean/roast that can be linked to multiple tasting entries."""
+class Roaster:
+    """A reusable coffee roaster with optional location, logo, website, and notes."""
 
     name: str
     id: str = field(default_factory=new_id)
-    roaster: str | None = None
-    origin: str | None = None
+    location: str | None = None
+    logo_rel_path: str | None = None
+    website: str | None = None
+    notes: str | None = None
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def __post_init__(self) -> None:
+        self.id = _clean_required(self.id, "id")
+        self.name = _clean_required(self.name, "Roaster name")
+        self.location = _clean_optional(self.location)
+        self.logo_rel_path = _clean_optional(self.logo_rel_path)
+        self.website = _clean_optional(self.website)
+        self.notes = _clean_optional(self.notes)
+        self.created_at = _clean_required(self.created_at, "created_at")
+        self.updated_at = _clean_required(self.updated_at, "updated_at")
+
+
+@dataclass(slots=True)
+class Origin:
+    """A reusable coffee origin (country plus optional region, producer, altitude, notes)."""
+
+    country: str
+    id: str = field(default_factory=new_id)
+    region: str | None = None
+    producer: str | None = None
+    altitude: str | None = None
+    notes: str | None = None
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def __post_init__(self) -> None:
+        self.id = _clean_required(self.id, "id")
+        self.country = _clean_required(self.country, "Origin country")
+        self.region = _clean_optional(self.region)
+        self.producer = _clean_optional(self.producer)
+        self.altitude = _clean_optional(self.altitude)
+        self.notes = _clean_optional(self.notes)
+        self.created_at = _clean_required(self.created_at, "created_at")
+        self.updated_at = _clean_required(self.updated_at, "updated_at")
+
+    @property
+    def display_label(self) -> str:
+        """Return a concise human-readable label combining country, region, and producer."""
+        return " · ".join(part for part in (self.country, self.region, self.producer) if part)
+
+
+@dataclass(slots=True)
+class Coffee:
+    """A coffee bean/roast that can be linked to a roaster, origins, and tasting entries."""
+
+    name: str
+    id: str = field(default_factory=new_id)
+    roaster_id: str | None = None
+    origin_ids: tuple[str, ...] = ()
     process: str | None = None
     roast_level: str | None = None
     notes: str | None = None
@@ -104,8 +167,17 @@ class Coffee:
     def __post_init__(self) -> None:
         self.id = _clean_required(self.id, "id")
         self.name = _clean_required(self.name, "Coffee name")
-        self.roaster = _clean_optional(self.roaster)
-        self.origin = _clean_optional(self.origin)
+        self.roaster_id = _clean_optional(self.roaster_id)
+
+        seen_origins: set[str] = set()
+        deduped_origins: list[str] = []
+        for raw_oid in self.origin_ids:
+            cleaned = _clean_optional(raw_oid)
+            if cleaned is not None and cleaned not in seen_origins:
+                seen_origins.add(cleaned)
+                deduped_origins.append(cleaned)
+        self.origin_ids = tuple(deduped_origins)
+
         self.process = _clean_optional(self.process)
         self.roast_level = _clean_optional(self.roast_level)
         self.notes = _clean_optional(self.notes)
@@ -168,3 +240,4 @@ class TastingWithCoffee:
     tasting: TastingEntry
     coffee_name: str
     coffee_roaster: str | None = None
+    coffee_roaster_logo_rel_path: str | None = None
