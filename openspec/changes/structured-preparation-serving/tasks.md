@@ -25,6 +25,7 @@
 - [ ] 5.1 Update `src/coffeelog/views/tasting_editor_view.py` with the optional Preparation picker + inline `+ New` button, direct brew method field + preset/custom chips (syncing with selected preparation and clearing `preparation_id` on divergent manual brew method change), brew-aware `serving_style` picker/chips, and optional `temperature` (`Hot` / `Iced`) and `milk` chips/input
 - [ ] 5.2 Update `src/coffeelog/views/tasting_detail_view.py`, `src/coffeelog/views/journal_view.py`, and `src/coffeelog/views/coffee_detail_view.py` to display preparation icons/links alongside compact brew -> serving summaries (including temperature and milk when present), and expand `tests/test_views.py` covering inline preparation creation, café quick-logging without a preparation, brew-prioritized serving styles, and serving modifiers (`uv run pytest tests/test_views.py`)
 
-## 6. Integration Verification
+## 6. Release Notes & Integration Verification
 
-- [ ] 6.1 Run the full test suite and project quality checks (`uv run pytest` and checks configured in `noxfile.py`) and verify all tests, linting, and type checks pass cleanly
+- [ ] 6.1 Add a concise, brief, user-understandable Reno release note entry under `releasenotes/notes/` describing reusable preparation setups, brew-aware serving styles, and serving modifiers (`uv run reno lint`)
+- [ ] 6.2 Run the full test suite and project quality checks (`uv run pytest` and checks configured in `noxfile.py`) and verify all tests, linting, and type checks pass cleanly

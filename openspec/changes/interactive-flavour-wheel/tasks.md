@@ -20,6 +20,7 @@
 - [ ] 4.1 Integrate the interactive radial Flavour Wheel, instant 3-level + custom search bar, contextual Level 2/Level 3 refinement strip (auto-promoting Level 2 -> Level 3), intensity selector (`Subtle` / `Medium` / `Strong`), and inline custom flavour creation into `src/coffeelog/views/tasting_editor_view.py`
 - [ ] 4.2 Update `src/coffeelog/views/_widgets.py` (`flavour_badges` with category colors and intensity markers) and `src/coffeelog/views/tasting_detail_view.py` (compact read-only radial Flavour Wheel when flavours are present, omitted when empty), and add view tests in `tests/test_views.py` covering Level 2 selection, optional Level 3 refinement, intensity changes, custom descriptor creation/reuse, search, and detail wheel rendering (`uv run pytest tests/test_views.py`)
 
-## 5. Integration Verification
+## 5. Release Notes & Integration Verification
 
-- [ ] 5.1 Run the full test suite and project quality checks (`uv run pytest` and checks configured in `noxfile.py`) and verify all tests, linting, and type checks pass cleanly
+- [ ] 5.1 Add a concise, brief, user-understandable Reno release note entry under `releasenotes/notes/` describing the interactive 3-level flavour wheel, per-note intensity, custom flavours, and instant search (`uv run reno lint`)
+- [ ] 5.2 Run the full test suite and project quality checks (`uv run pytest` and checks configured in `noxfile.py`) and verify all tests, linting, and type checks pass cleanly
