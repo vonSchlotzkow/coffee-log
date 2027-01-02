@@ -1,29 +1,72 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs", "reno-structured-output>=0.7.0rc2"]
 build-backend = "hatchling.build"
 
 [project]
 name = "coffeelog"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Cross-platform personal coffee tasting journal built with Flet"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.13"
 dependencies = [
-    "flet",
-    "pyyaml",
+    "flet>=1.2.0",
+    "pyyaml>=6.0",
 ]
 
+[project.scripts]
+coffeelog = "coffeelog.main:run"
+
 [dependency-groups]
+build = [
+    "flet[cli]>=1.2.0",
+]
 dev = [
-    "pytest",
+    "nox-uv>=0.7.0",
+    "prek>=0.2.25",
+    "pytest>=8.4.0",
+    "pytest-cov>=6.1.1",
+    "reno>=4.2.0",
+    "ty>=0.0.9",
+]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/mobile",
+    "/.agents",
+    "/.claude",
+    "/.github",
+    "/openspec",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/coffeelog"]
 
+[tool.hatch.build.hooks.vcs]
+version-file = "src/coffeelog/_version.py"
+
+[tool.hatch.build.hooks.reno-structured-output]
+output = "src/coffeelog/resources/release_notes.json"
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+version_scheme = "no-guess-dev"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+exclude = ["mobile", "plot_flavourwheel.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.ty.src]
+include = ["src", "tests", "noxfile.py"]
 
 [tool.flet]
 org = "com.coffeelog"
@@ -31,5 +74,17 @@ product = "CoffeeLog"
 description = "Personal coffee tasting journal"
 
 [tool.flet.app]
-path = "src/coffeelog"
+path = "src"
 module = "main"
+exclude = [
+    ".git",
+    ".flet",
+    ".venv",
+    "build",
+    "dist",
+    "tests",
+    "openspec",
+    "releasenotes",
+    "storage",
+    "mobile",
+]

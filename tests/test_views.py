@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import flet as ft
 
 from coffeelog.db import CoffeeJournalDB
 from coffeelog.models import Coffee, TastingEntry
+from coffeelog.release_notes import NoteCategory, ReleaseEntry, ReleaseNotes
 from coffeelog.storage import AppStorage
 from coffeelog.taxonomy import load_taxonomy
 from coffeelog.views.coffee_detail_view import build_coffee_detail_view
 from coffeelog.views.journal_view import build_journal_view
+from coffeelog.views.release_notes_dialog import build_release_notes_dialog
 from coffeelog.views.tasting_detail_view import build_tasting_detail_view
 from coffeelog.views.tasting_editor_view import build_tasting_editor_view
+from coffeelog.web_store import WebJournalRepository, WebPhotoStorage
 
 
 def _make_fake_page() -> MagicMock:
@@ -227,9 +232,9 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
 
     # Walk controls to locate inputs inside the editor view
     text_fields: dict[str, ft.TextField] = {}
-    buttons: dict[str, ft.Control] = {}
+    buttons: dict[str, Any] = {}
 
-    def walk(control: ft.Control) -> None:
+    def walk(control: ft.BaseControl) -> None:
         if isinstance(control, ft.TextField) and control.label:
             text_fields[str(control.label)] = control
         if isinstance(control, (ft.FilledButton, ft.TextButton, ft.OutlinedButton)) and isinstance(
@@ -240,9 +245,9 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
             child = getattr(control, attr, None)
             if isinstance(child, list):
                 for item in child:
-                    if isinstance(item, ft.Control):
+                    if isinstance(item, ft.BaseControl):
                         walk(item)
-            elif isinstance(child, ft.Control):
+            elif isinstance(child, ft.BaseControl):
                 walk(child)
 
     for ctrl in editor.controls:
@@ -253,7 +258,7 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
     text_fields["Preparation notes"].value = "15g / 250g V60"
     text_fields["Impressions"].value = "Crisp citrus finish"
 
-    buttons["Save tasting"].on_click(MagicMock())
+    asyncio.run(buttons["Save tasting"].on_click(MagicMock()))
 
     assert len(saved_ids) == 1
     first_entry = db.get_tasting(saved_ids[0])
@@ -301,3 +306,353 @@ def test_tasting_editor_end_to_end_save_edit_and_delete(tmp_path: Path) -> None:
     assert storage.delete_photo(removed) is True
     assert not resolved.exists()
     assert reopened_db.get_tasting(first_entry.id) is not None
+
+
+class _MemoryPrefs:
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+
+    async def get(self, key: str) -> Any:
+        return self.data.get(key)
+
+    async def set(self, key: str, value: Any) -> bool:
+        self.data[key] = value
+        return True
+
+    async def remove(self, key: str) -> bool:
+        return self.data.pop(key, None) is not None
+
+    async def get_keys(self, key_prefix: str) -> list[str]:
+        return [key for key in self.data if key.startswith(key_prefix)]
+
+
+def _collect_controls(
+    root: ft.View,
+) -> tuple[dict[str, ft.TextField], dict[str, Any], list[ft.Image]]:
+    text_fields: dict[str, ft.TextField] = {}
+    buttons: dict[str, Any] = {}
+    images: list[ft.Image] = []
+
+    def walk(control: ft.BaseControl) -> None:
+        if isinstance(control, ft.TextField) and control.label:
+            text_fields[str(control.label)] = control
+        if isinstance(control, (ft.FilledButton, ft.TextButton, ft.OutlinedButton)) and isinstance(
+            control.content, str
+        ):
+            buttons[control.content] = control
+        if isinstance(control, ft.Image):
+            images.append(control)
+        for attr in ("content", "controls"):
+            child = getattr(control, attr, None)
+            if isinstance(child, list):
+                for item in child:
+                    if isinstance(item, ft.BaseControl):
+                        walk(item)
+            elif isinstance(child, ft.BaseControl):
+                walk(child)
+
+    for ctrl in root.controls:
+        walk(ctrl)
+    return text_fields, buttons, images
+
+
+def test_web_views_pick_bytes_photo_save_and_render_after_reload() -> None:
+    async def _run() -> None:
+        prefs = _MemoryPrefs()
+        db = WebJournalRepository(prefs)
+        storage = WebPhotoStorage(prefs)
+        await db.load()
+        await storage.load()
+
+        taxonomy = load_taxonomy()
+        page = _make_fake_page()
+        picker = MagicMock(spec=ft.FilePicker)
+        photo_bytes = b"\x89PNG\r\nweb-photo-bytes"
+        picker.pick_files = AsyncMock(
+            return_value=[
+                ft.FilePickerFile(
+                    id=1,
+                    name="latte.png",
+                    size=len(photo_bytes),
+                    path=None,
+                    bytes=photo_bytes,
+                )
+            ]
+        )
+
+        saved_ids: list[str] = []
+        editor = build_tasting_editor_view(
+            page,
+            db,
+            storage,
+            taxonomy,
+            picker,
+            route="/tastings/new",
+            on_saved=saved_ids.append,
+            on_cancel=lambda: None,
+        )
+        text_fields, buttons, _ = _collect_controls(editor)
+        text_fields["Coffee name *"].value = "Gesha Village"
+        text_fields["Place label *"].value = "Cafe Central"
+
+        # Pick photo with bytes only (path=None as on web)
+        await buttons["Choose photo"].on_click(MagicMock())
+        picker.pick_files.assert_awaited_once()
+        _, kwargs = picker.pick_files.call_args
+        assert kwargs.get("with_data") is True
+
+        # Editor preview renders bytes directly
+        _, _, editor_images = _collect_controls(editor)
+        assert len(editor_images) == 1
+        assert editor_images[0].src == photo_bytes
+
+        # Save tasting and verify persistence across simulated browser reload
+        await buttons["Save tasting"].on_click(MagicMock())
+        assert len(saved_ids) == 1
+
+        reloaded_db = WebJournalRepository(prefs)
+        reloaded_storage = WebPhotoStorage(prefs)
+        assert await reloaded_db.load() is True
+        await reloaded_storage.load(reloaded_db.referenced_photo_paths())
+
+        detail = build_tasting_detail_view(
+            page,
+            reloaded_db,
+            reloaded_storage,
+            saved_ids[0],
+            on_back=lambda: None,
+            on_open_coffee=lambda _: None,
+            on_edit=lambda _: None,
+        )
+        _, _, detail_images = _collect_controls(detail)
+        assert len(detail_images) == 1
+        assert detail_images[0].src == photo_bytes
+
+        # Journal and coffee detail views build cleanly on web stores
+        coffee = reloaded_db.list_coffees()[0]
+        assert isinstance(
+            build_journal_view(
+                page,
+                reloaded_db,
+                selected_tab=0,
+                on_tab_change=lambda _: None,
+                on_open_tasting=lambda _: None,
+                on_open_coffee=lambda _: None,
+                on_new_tasting=lambda: None,
+            ),
+            ft.View,
+        )
+        assert isinstance(
+            build_coffee_detail_view(
+                page,
+                reloaded_db,
+                reloaded_storage,
+                coffee.id,
+                on_back=lambda: None,
+                on_refresh=lambda: None,
+                on_open_tasting=lambda _: None,
+                on_log_tasting=lambda _: None,
+            ),
+            ft.View,
+        )
+
+    asyncio.run(_run())
+
+
+def _invoke_handler(handler: Any) -> Any:
+    assert callable(handler)
+    return handler(MagicMock())
+
+
+def test_journal_view_release_notes_actions_wide_compact_and_backwards_compat(
+    tmp_path: Path,
+) -> None:
+    storage = AppStorage(tmp_path / "data")
+    storage.ensure_dirs()
+    db = CoffeeJournalDB(storage.db_path)
+    coffee = db.create_coffee(Coffee(name="Washed Bourbon"))
+    db.create_tasting(
+        TastingEntry(
+            coffee_id=coffee.id,
+            place_label="Home",
+            context_type="home",
+            rating=5,
+        )
+    )
+
+    notes = ReleaseNotes(
+        available=True,
+        unreleased=(
+            ReleaseEntry(
+                version="unreleased",
+                released=False,
+                categories=(
+                    NoteCategory(
+                        key="features",
+                        label="New Features",
+                        items=("In-app release notes dialog.",),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    # Backwards compatibility: omitting release-notes parameters leaves AppBar actions unset
+    plain_page = _make_fake_page()
+    plain_page.width = 1024
+    plain_view = build_journal_view(
+        plain_page,
+        db,
+        selected_tab=0,
+        on_tab_change=lambda _: None,
+        on_open_tasting=lambda _: None,
+        on_open_coffee=lambda _: None,
+        on_new_tasting=lambda: None,
+    )
+    assert isinstance(plain_view.appbar, ft.AppBar)
+    assert not plain_view.appbar.actions
+
+    # Wide viewport: shows in-work pill + clickable v<version> button
+    wide_page = _make_fake_page()
+    wide_page.width = 1024
+    wide_page.height = 800
+    selected_tab = 1
+
+    def open_dialog() -> None:
+        wide_page.show_dialog(
+            build_release_notes_dialog(
+                "0.3.0.dev1",
+                notes,
+                on_close=lambda _: wide_page.pop_dialog(),
+                viewport_height=wide_page.height,
+            )
+        )
+
+    wide_view = build_journal_view(
+        wide_page,
+        db,
+        selected_tab=selected_tab,
+        on_tab_change=lambda _: None,
+        on_open_tasting=lambda _: None,
+        on_open_coffee=lambda _: None,
+        on_new_tasting=lambda: None,
+        version="0.3.0.dev1",
+        release_notes=notes,
+        on_open_release_notes=open_dialog,
+    )
+    assert isinstance(wide_view.appbar, ft.AppBar)
+    assert wide_view.appbar.actions is not None
+    assert len(wide_view.appbar.actions) == 2
+    assert isinstance(wide_view.appbar.actions[0], ft.Container)
+    assert isinstance(wide_view.appbar.actions[1], ft.TextButton)
+    assert wide_view.appbar.actions[1].content == "v0.3.0.dev1"
+
+    # Opening and closing the dialog preserves active tab and journal records
+    _invoke_handler(wide_view.appbar.actions[1].on_click)
+    wide_page.show_dialog.assert_called_once()
+    opened_dialog = wide_page.show_dialog.call_args.args[0]
+    assert isinstance(opened_dialog, ft.AlertDialog)
+    _invoke_handler(opened_dialog.actions[0].on_click)
+    wide_page.pop_dialog.assert_called_once()
+    assert isinstance(wide_view.navigation_bar, ft.NavigationBar)
+    assert wide_view.navigation_bar.selected_index == selected_tab
+    assert len(db.list_recent_tastings()) == 1
+
+    # Compact viewport: shows single amber icon button with version tooltip
+    compact_page = _make_fake_page()
+    compact_page.width = 390
+    compact_opened: list[bool] = []
+    compact_view = build_journal_view(
+        compact_page,
+        db,
+        selected_tab=0,
+        on_tab_change=lambda _: None,
+        on_open_tasting=lambda _: None,
+        on_open_coffee=lambda _: None,
+        on_new_tasting=lambda: None,
+        version="0.3.0.dev1",
+        release_notes=notes,
+        on_open_release_notes=lambda: compact_opened.append(True),
+    )
+    assert isinstance(compact_view.appbar, ft.AppBar)
+    assert compact_view.appbar.actions is not None
+    assert len(compact_view.appbar.actions) == 1
+    icon_btn = compact_view.appbar.actions[0]
+    assert isinstance(icon_btn, ft.IconButton)
+    assert icon_btn.icon_color == ft.Colors.AMBER_400
+    assert "v0.3.0.dev1" in str(icon_btn.tooltip)
+    _invoke_handler(icon_btn.on_click)
+    assert compact_opened == [True]
+
+
+def test_main_sets_version_title_wires_dialog_and_handles_resize(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import coffeelog.main as app_main
+
+    monkeypatch.setenv("FLET_APP_STORAGE_DATA", str(tmp_path / "app-data"))
+    monkeypatch.setattr(app_main, "app_version", lambda: "0.4.0.dev2")
+    monkeypatch.setattr(
+        app_main,
+        "load_release_notes",
+        lambda: ReleaseNotes(
+            available=True,
+            unreleased=(
+                ReleaseEntry(
+                    version="unreleased",
+                    released=False,
+                    categories=(
+                        NoteCategory(
+                            key="features",
+                            label="New Features",
+                            items=("Dialog wired in main.",),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    page = _make_fake_page()
+    page.web = False
+    page.route = "/"
+    page.width = 1024
+    page.height = 768
+    page.services = []
+
+    asyncio.run(app_main.main(page))
+
+    assert page.title == "CoffeeLog v0.4.0.dev2"
+    assert len(page.views) == 1
+    assert isinstance(page.views[0].appbar, ft.AppBar)
+    assert len(page.views[0].appbar.actions or []) == 2
+
+    # Clicking version button opens dialog; Close invokes pop_dialog
+    actions = page.views[0].appbar.actions
+    assert actions is not None
+    _invoke_handler(actions[1].on_click)
+    page.show_dialog.assert_called_once()
+    dialog = page.show_dialog.call_args.args[0]
+    assert isinstance(dialog, ft.AlertDialog)
+    _invoke_handler(dialog.actions[0].on_click)
+    page.pop_dialog.assert_called_once()
+
+    # Resize within same side of breakpoint does not re-render
+    page.update.reset_mock()
+    page.width = 900
+    page.on_resize(MagicMock())
+    page.update.assert_not_called()
+
+    # Crossing breakpoint on "/" re-renders to compact single icon button
+    page.width = 400
+    page.on_resize(MagicMock())
+    page.update.assert_called_once()
+    assert len(page.views[0].appbar.actions or []) == 1
+    assert isinstance(page.views[0].appbar.actions[0], ft.IconButton)
+
+    # Crossing breakpoint while on editor route does not disrupt open form
+    page.route = "/tastings/new"
+    page.update.reset_mock()
+    page.width = 1024
+    page.on_resize(MagicMock())
+    page.update.assert_not_called()

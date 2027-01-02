@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    Surfaced the running application version, subtle ``in-work`` indicator for
+    unreleased changes, and a scrollable release-notes dialog in the CoffeeLog
+    Flet header across wide desktop and compact mobile viewports.

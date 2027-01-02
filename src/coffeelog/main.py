@@ -6,39 +6,80 @@ from urllib.parse import parse_qs, urlsplit
 
 import flet as ft
 
-from coffeelog.db import CoffeeJournalDB
-from coffeelog.storage import AppStorage
+from coffeelog.db import CoffeeJournalDB, JournalRepository
+from coffeelog.release_notes import app_version, load_release_notes
+from coffeelog.storage import AppStorage, PhotoStorage
 from coffeelog.taxonomy import load_taxonomy
+from coffeelog.views._widgets import show_snack
 from coffeelog.views.coffee_detail_view import build_coffee_detail_view
 from coffeelog.views.journal_view import build_journal_view
+from coffeelog.views.release_notes_dialog import (
+    build_release_notes_dialog,
+    is_compact_width,
+)
 from coffeelog.views.tasting_detail_view import build_tasting_detail_view
 from coffeelog.views.tasting_editor_view import build_tasting_editor_view
+from coffeelog.web_store import WebJournalRepository, WebPhotoStorage, is_web_runtime
 
 
-def main(page: ft.Page) -> None:
+async def main(page: ft.Page) -> None:
     """Configure and launch the CoffeeLog Flet application."""
-    page.title = "CoffeeLog"
+    version = app_version()
+    release_notes = load_release_notes()
+    page.title = f"CoffeeLog v{version}"
     page.theme = ft.Theme(color_scheme_seed="#6F4E37", use_material3=True)
     page.padding = 0
 
-    storage = AppStorage()
-    storage.ensure_dirs()
-    db = CoffeeJournalDB(storage.db_path)
+    storage: PhotoStorage
+    db: JournalRepository
+    storage_warning: str | None = None
+    if is_web_runtime(page):
+        prefs = ft.SharedPreferences()
+        page.services.append(prefs)
+        web_db = WebJournalRepository(prefs)
+        web_storage = WebPhotoStorage(prefs)
+        loaded_ok = await web_db.load()
+        await web_storage.load(web_db.referenced_photo_paths())
+        if not loaded_ok:
+            storage_warning = (
+                "Saved browser journal data could not be read and was reset for this session."
+            )
+        db = web_db
+        storage = web_storage
+    else:
+        native_storage = AppStorage()
+        native_storage.ensure_dirs()
+        storage = native_storage
+        db = CoffeeJournalDB(native_storage.db_path)
+
     taxonomy = load_taxonomy()
 
     file_picker = ft.FilePicker()
     page.services.append(file_picker)
 
-    state = {"journal_tab": 0}
+    state: dict[str, int | bool] = {
+        "journal_tab": 0,
+        "compact_header": is_compact_width(page.width),
+    }
 
     def navigate(route: str) -> None:
         page.run_task(page.push_route, route)
+
+    def open_release_notes() -> None:
+        dialog = build_release_notes_dialog(
+            version,
+            release_notes,
+            on_close=lambda _: page.pop_dialog(),
+            viewport_height=page.height,
+        )
+        page.show_dialog(dialog)
 
     def render_route() -> None:
         raw_route = page.route or "/"
         parsed = urlsplit(raw_route)
         path = parsed.path or "/"
         query = parse_qs(parsed.query)
+        state["compact_header"] = is_compact_width(page.width)
 
         def set_journal_tab(index: int) -> None:
             state["journal_tab"] = index
@@ -48,11 +89,14 @@ def main(page: ft.Page) -> None:
             build_journal_view(
                 page,
                 db,
-                selected_tab=state["journal_tab"],
+                selected_tab=int(state["journal_tab"]),
                 on_tab_change=set_journal_tab,
                 on_open_tasting=lambda tid: navigate(f"/tastings/{tid}"),
                 on_open_coffee=lambda cid: navigate(f"/coffees/{cid}"),
                 on_new_tasting=lambda: navigate("/tastings/new"),
+                version=version,
+                release_notes=release_notes,
+                on_open_release_notes=open_release_notes,
             )
         )
 
@@ -136,11 +180,29 @@ def main(page: ft.Page) -> None:
         else:
             await page.push_route("/")
 
+    def handle_resize(_: object) -> None:
+        now_compact = is_compact_width(page.width)
+        if now_compact == bool(state["compact_header"]):
+            return
+        state["compact_header"] = now_compact
+        current_path = urlsplit(page.route or "/").path or "/"
+        if current_path == "/":
+            render_route()
+
     page.on_route_change = lambda _: render_route()
     page.on_view_pop = handle_view_pop
+    page.on_resize = handle_resize
 
     render_route()
+    if storage_warning:
+        show_snack(page, storage_warning, is_error=True)
+
+
+def run() -> int:
+    """Launch the CoffeeLog Flet application and return an exit code."""
+    ft.run(main)
+    return 0
 
 
 if __name__ == "__main__":
-    ft.run(main)
+    raise SystemExit(run())

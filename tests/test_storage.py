@@ -65,3 +65,21 @@ def test_cleanup_photos_removes_multiple(tmp_path: Path) -> None:
     p1 = storage.save_photo(src1, "t1")
     p2 = storage.save_photo(src2, "t2")
     assert storage.cleanup_photos([p1, None, "photos/missing.jpg", p2]) == 2
+
+
+def test_save_and_read_photo_bytes(tmp_path: Path) -> None:
+    storage = AppStorage(tmp_path / "app_data")
+    rel_path = storage.save_photo_bytes(b"\x89PNG\r\nfake", "pour_over.PNG", "tasting-bytes")
+    assert rel_path == "photos/tasting-bytes.png"
+    assert storage.read_photo_bytes(rel_path) == b"\x89PNG\r\nfake"
+    assert storage.read_photo_bytes("../secret.png") is None
+    assert storage.read_photo_bytes("photos/missing.png") is None
+
+    with pytest.raises(ValueError, match="Unsupported photo extension"):
+        storage.save_photo_bytes(b"abc", "doc.pdf", "t1")
+
+    with pytest.raises(ValueError, match="empty"):
+        storage.save_photo_bytes(b"", "pic.jpg", "t1")
+
+    with pytest.raises(ValueError, match="Invalid tasting_id"):
+        storage.save_photo_bytes(b"abc", "pic.jpg", "../bad")

@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    Added reproducible ``uv`` + Hatchling + ``nox`` Flet static web build
+    pipeline with VCS-derived versioning and bundled Reno release notes.
+  - |
+    Added multi-channel GitHub Pages deployment publishing release tags at
+    ``/``, ``main`` pre-releases at ``/next/``, and same-repository pull
+    request previews at ``/pr/<number>/`` with automatic cleanup on close.
+  - |
+    Added browser-persistent journal storage and bytes-based photo upload and
+    rendering for standalone static web (Pyodide/WASM) builds.

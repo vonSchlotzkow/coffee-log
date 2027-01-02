@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import flet as ft
 
-from coffeelog.db import CoffeeJournalDB
-from coffeelog.storage import AppStorage
+from coffeelog.db import JournalRepository
+from coffeelog.storage import PhotoStorage
 from coffeelog.views._widgets import (
     confirm_dialog,
     context_display_label,
@@ -22,8 +22,8 @@ from coffeelog.views._widgets import (
 
 def build_tasting_detail_view(
     page: ft.Page,
-    db: CoffeeJournalDB,
-    storage: AppStorage,
+    db: JournalRepository,
+    storage: PhotoStorage,
     tasting_id: str,
     *,
     on_back: Callable[[], None],
@@ -42,7 +42,9 @@ def build_tasting_detail_view(
                         spacing=12,
                         controls=[
                             ft.Text("This tasting entry no longer exists."),
-                            ft.OutlinedButton(content="Back to journal", on_click=lambda _: on_back()),
+                            ft.OutlinedButton(
+                                content="Back to journal", on_click=lambda _: on_back()
+                            ),
                         ],
                     )
                 )
@@ -52,14 +54,20 @@ def build_tasting_detail_view(
     coffee = db.get_coffee(entry.coffee_id)
     coffee_name = coffee.name if coffee else "Unknown coffee"
 
-    def handle_delete() -> None:
+    async def handle_delete() -> None:
         removed_photo = db.delete_tasting(entry.id)
+        try:
+            await db.persist()
+        except OSError as exc:
+            show_snack(page, str(exc), is_error=True)
+            return
         if removed_photo:
             storage.delete_photo(removed_photo)
+            await storage.remove_persisted_photos([removed_photo])
         show_snack(page, "Tasting deleted")
         on_back()
 
-    def confirm_delete(_: ft.ControlEvent) -> None:
+    def confirm_delete(_: object = None) -> None:
         confirm_dialog(
             page,
             title="Delete tasting?",
@@ -94,7 +102,11 @@ def build_tasting_detail_view(
                         ft.Row(
                             spacing=6,
                             controls=[
-                                ft.Icon(context_icon(entry.context_type), size=16, color=ft.Colors.PRIMARY),
+                                ft.Icon(
+                                    context_icon(entry.context_type),
+                                    size=16,
+                                    color=ft.Colors.PRIMARY,
+                                ),
                                 ft.Text(
                                     " · ".join(
                                         part
@@ -112,7 +124,9 @@ def build_tasting_detail_view(
                         ft.Row(
                             spacing=6,
                             controls=[
-                                ft.Icon(ft.Icons.PLACE, size=16, color=ft.Colors.ON_SURFACE_VARIANT),
+                                ft.Icon(
+                                    ft.Icons.PLACE, size=16, color=ft.Colors.ON_SURFACE_VARIANT
+                                ),
                                 ft.Text(entry.place_label, size=14),
                             ],
                         ),
@@ -168,10 +182,14 @@ def build_tasting_detail_view(
         )
 
     if entry.photo_rel_path:
-        photo_path = storage.resolve_photo_path(entry.photo_rel_path)
-        if photo_path is not None and photo_path.is_file():
+        photo_src: bytes | str | None = storage.read_photo_bytes(entry.photo_rel_path)
+        if photo_src is None:
+            photo_path = storage.resolve_photo_path(entry.photo_rel_path)
+            if photo_path is not None and photo_path.is_file():
+                photo_src = str(photo_path)
+        if photo_src is not None:
             photo_content: ft.Control = ft.Image(
-                src=str(photo_path),
+                src=photo_src,
                 fit=ft.BoxFit.COVER,
                 border_radius=ft.BorderRadius.all(12),
                 error_content=ft.Container(
