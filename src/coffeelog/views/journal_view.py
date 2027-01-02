@@ -1,4 +1,4 @@
-"""Home journal view showing recent tastings and coffees."""
+"""Home journal view showing Tastings, Coffees, Roasters, and Origins tabs."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ from collections.abc import Callable
 import flet as ft
 
 from coffeelog.db import JournalRepository
-from coffeelog.models import Coffee, TastingWithCoffee
+from coffeelog.models import Coffee, Origin, Roaster, TastingWithCoffee
 from coffeelog.release_notes import ReleaseNotes
+from coffeelog.storage import PhotoStorage
 from coffeelog.views._widgets import (
     context_display_label,
     context_icon,
@@ -16,6 +17,7 @@ from coffeelog.views._widgets import (
     format_tasted_at,
     rating_stars,
     responsive_body,
+    roaster_logo_avatar,
 )
 from coffeelog.views.release_notes_dialog import (
     build_release_notes_actions,
@@ -106,10 +108,31 @@ def _build_tasting_card(
 def _build_coffee_card(
     coffee: Coffee,
     tasting_count: int,
+    roasters_by_id: dict[str, Roaster],
+    origins_by_id: dict[str, Origin],
+    storage: PhotoStorage | None,
     on_open_coffee: Callable[[str], None],
 ) -> ft.Card:
-    subtitle_parts = [p for p in (coffee.roaster, coffee.origin, coffee.roast_level) if p]
+    roaster = roasters_by_id.get(coffee.roaster_id) if coffee.roaster_id else None
+    origin_text = ", ".join(
+        origins_by_id[oid].display_label for oid in coffee.origin_ids if oid in origins_by_id
+    )
+    subtitle_parts = [
+        p
+        for p in (
+            roaster.name if roaster else None,
+            origin_text or None,
+            coffee.process,
+            coffee.roast_level,
+        )
+        if p
+    ]
     count_label = "1 tasting" if tasting_count == 1 else f"{tasting_count} tastings"
+    leading: ft.Control = (
+        roaster_logo_avatar(storage, roaster.logo_rel_path, size=36)
+        if roaster is not None and roaster.logo_rel_path
+        else ft.Icon(ft.Icons.COFFEE, color=ft.Colors.PRIMARY)
+    )
     return ft.Card(
         content=ft.Container(
             padding=ft.Padding.all(14),
@@ -124,7 +147,7 @@ def _build_coffee_card(
                         spacing=12,
                         expand=True,
                         controls=[
-                            ft.Icon(ft.Icons.COFFEE, color=ft.Colors.PRIMARY),
+                            leading,
                             ft.Column(
                                 spacing=2,
                                 expand=True,
@@ -148,13 +171,133 @@ def _build_coffee_card(
     )
 
 
-def _empty_state(tab: int, on_new_tasting: Callable[[], None]) -> ft.Container:
+def _build_roaster_card(
+    roaster: Roaster,
+    coffee_count: int,
+    storage: PhotoStorage | None,
+    on_open_roaster: Callable[[str], None],
+) -> ft.Card:
+    count_label = "1 coffee" if coffee_count == 1 else f"{coffee_count} coffees"
+    subtitle = roaster.location or roaster.website or "No details added yet"
+    return ft.Card(
+        content=ft.Container(
+            padding=ft.Padding.all(14),
+            ink=True,
+            border_radius=ft.BorderRadius.all(12),
+            on_click=lambda _: on_open_roaster(roaster.id),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Row(
+                        spacing=12,
+                        expand=True,
+                        controls=[
+                            roaster_logo_avatar(storage, roaster.logo_rel_path, size=40),
+                            ft.Column(
+                                spacing=2,
+                                expand=True,
+                                controls=[
+                                    ft.Text(roaster.name, size=16, weight=ft.FontWeight.W_600),
+                                    ft.Text(
+                                        subtitle,
+                                        size=12,
+                                        color=ft.Colors.ON_SURFACE_VARIANT,
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                    ft.Text(count_label, size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+                ],
+            ),
+        )
+    )
+
+
+def _build_origin_card(
+    origin: Origin,
+    coffee_count: int,
+    on_open_origin: Callable[[str], None],
+) -> ft.Card:
+    count_label = "1 coffee" if coffee_count == 1 else f"{coffee_count} coffees"
+    subtitle_parts = [p for p in (origin.altitude, origin.notes) if p]
+    return ft.Card(
+        content=ft.Container(
+            padding=ft.Padding.all(14),
+            ink=True,
+            border_radius=ft.BorderRadius.all(12),
+            on_click=lambda _: on_open_origin(origin.id),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Row(
+                        spacing=12,
+                        expand=True,
+                        controls=[
+                            ft.Icon(ft.Icons.PUBLIC, color=ft.Colors.PRIMARY),
+                            ft.Column(
+                                spacing=2,
+                                expand=True,
+                                controls=[
+                                    ft.Text(
+                                        origin.display_label,
+                                        size=16,
+                                        weight=ft.FontWeight.W_600,
+                                    ),
+                                    *(
+                                        [
+                                            ft.Text(
+                                                " · ".join(subtitle_parts),
+                                                size=12,
+                                                color=ft.Colors.ON_SURFACE_VARIANT,
+                                                max_lines=1,
+                                                overflow=ft.TextOverflow.ELLIPSIS,
+                                            )
+                                        ]
+                                        if subtitle_parts
+                                        else []
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                    ft.Text(count_label, size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+                ],
+            ),
+        )
+    )
+
+
+def _empty_state(
+    tab: int,
+    *,
+    on_action: Callable[[], None],
+) -> ft.Container:
     if tab == 0:
+        icon = ft.Icons.COFFEE_OUTLINED
         title = "No tastings logged yet"
         subtitle = "Record a home brew or café cup with flavour notes, rating, and place."
-    else:
+        cta = "Log first tasting"
+    elif tab == 1:
+        icon = ft.Icons.COFFEE_OUTLINED
         title = "No coffees saved yet"
-        subtitle = "Log your first tasting and add a coffee inline to start your library."
+        subtitle = "Add a coffee with roaster, origins, and process — or create one while logging a tasting."
+        cta = "Add first coffee"
+    elif tab == 2:
+        icon = ft.Icons.STOREFRONT_OUTLINED
+        title = "No roasters saved yet"
+        subtitle = "Save roasters with location, logo, and notes so you never have to retype them."
+        cta = "Add first roaster"
+    else:
+        icon = ft.Icons.PUBLIC
+        title = "No origins saved yet"
+        subtitle = (
+            "Save countries, regions, or farms to reuse across single-origin coffees and blends."
+        )
+        cta = "Add first origin"
+
     return ft.Container(
         padding=ft.Padding.symmetric(vertical=48, horizontal=24),
         alignment=ft.Alignment.CENTER,
@@ -162,7 +305,7 @@ def _empty_state(tab: int, on_new_tasting: Callable[[], None]) -> ft.Container:
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             spacing=12,
             controls=[
-                ft.Icon(ft.Icons.COFFEE_OUTLINED, size=56, color=ft.Colors.OUTLINE_VARIANT),
+                ft.Icon(icon, size=56, color=ft.Colors.OUTLINE_VARIANT),
                 ft.Text(title, size=18, weight=ft.FontWeight.W_600),
                 ft.Text(
                     subtitle,
@@ -171,9 +314,9 @@ def _empty_state(tab: int, on_new_tasting: Callable[[], None]) -> ft.Container:
                     text_align=ft.TextAlign.CENTER,
                 ),
                 ft.FilledButton(
-                    content="Log first tasting",
+                    content=cta,
                     icon=ft.Icons.ADD,
-                    on_click=lambda _: on_new_tasting(),
+                    on_click=lambda _: on_action(),
                 ),
             ],
         ),
@@ -189,30 +332,90 @@ def build_journal_view(
     on_open_tasting: Callable[[str], None],
     on_open_coffee: Callable[[str], None],
     on_new_tasting: Callable[[], None],
+    storage: PhotoStorage | None = None,
+    on_open_roaster: Callable[[str], None] | None = None,
+    on_open_origin: Callable[[str], None] | None = None,
+    on_new_coffee: Callable[[], None] | None = None,
+    on_new_roaster: Callable[[], None] | None = None,
+    on_new_origin: Callable[[], None] | None = None,
     version: str | None = None,
     release_notes: ReleaseNotes | None = None,
     on_open_release_notes: Callable[[], None] | None = None,
 ) -> ft.View:
-    """Build the home journal view with Tastings and Coffees tabs."""
+    """Build the home journal view with Tastings, Coffees, Roasters, and Origins tabs."""
     body_column = ft.Column(spacing=10, expand=False)
+    active_tab = max(0, min(3, selected_tab))
+
+    coffee_cta = on_new_coffee or on_new_tasting
+    roaster_cta = on_new_roaster or on_new_tasting
+    origin_cta = on_new_origin or on_new_tasting
+
+    def _fab_config(tab_index: int) -> tuple[str, Callable[[], None]]:
+        if tab_index == 1:
+            return ("Add coffee", coffee_cta)
+        if tab_index == 2:
+            return ("Add roaster", roaster_cta)
+        if tab_index == 3:
+            return ("Add origin", origin_cta)
+        return ("Log tasting", on_new_tasting)
+
+    initial_fab_label, initial_fab_action = _fab_config(active_tab)
+    fab = ft.FloatingActionButton(
+        content=initial_fab_label,
+        icon=ft.Icons.ADD,
+        on_click=lambda _: initial_fab_action(),
+    )
 
     def populate(tab_index: int) -> None:
         body_column.controls.clear()
+        fab_label, fab_action = _fab_config(tab_index)
+        fab.content = fab_label
+        fab.on_click = lambda _, fn=fab_action: fn()
+
         if tab_index == 0:
             recent = db.list_recent_tastings()
             if not recent:
-                body_column.controls.append(_empty_state(0, on_new_tasting))
+                body_column.controls.append(_empty_state(0, on_action=on_new_tasting))
             else:
                 body_column.controls.extend(
                     _build_tasting_card(item, on_open_tasting) for item in recent
                 )
-        else:
+        elif tab_index == 1:
             coffees = db.list_coffees_with_counts()
             if not coffees:
-                body_column.controls.append(_empty_state(1, on_new_tasting))
+                body_column.controls.append(_empty_state(1, on_action=coffee_cta))
             else:
+                roasters_by_id = {r.id: r for r in db.list_roasters()}
+                origins_by_id = {o.id: o for o in db.list_origins()}
                 body_column.controls.extend(
-                    _build_coffee_card(coffee, count, on_open_coffee) for coffee, count in coffees
+                    _build_coffee_card(
+                        coffee,
+                        count,
+                        roasters_by_id,
+                        origins_by_id,
+                        storage,
+                        on_open_coffee,
+                    )
+                    for coffee, count in coffees
+                )
+        elif tab_index == 2:
+            roasters = db.list_roasters_with_counts()
+            if not roasters:
+                body_column.controls.append(_empty_state(2, on_action=roaster_cta))
+            else:
+                open_roaster = on_open_roaster or (lambda _: None)
+                body_column.controls.extend(
+                    _build_roaster_card(roaster, count, storage, open_roaster)
+                    for roaster, count in roasters
+                )
+        else:
+            origins = db.list_origins_with_counts()
+            if not origins:
+                body_column.controls.append(_empty_state(3, on_action=origin_cta))
+            else:
+                open_origin = on_open_origin or (lambda _: None)
+                body_column.controls.extend(
+                    _build_origin_card(origin, count, open_origin) for origin, count in origins
                 )
 
     def handle_nav_change(e: ft.Event[ft.NavigationBar]) -> None:
@@ -221,7 +424,7 @@ def build_journal_view(
         populate(new_index)
         page.update()
 
-    populate(selected_tab)
+    populate(active_tab)
 
     appbar_actions: list[ft.Control] | None = None
     if on_open_release_notes is not None:
@@ -240,13 +443,9 @@ def build_journal_view(
             center_title=False,
             actions=appbar_actions,
         ),
-        floating_action_button=ft.FloatingActionButton(
-            content="Log tasting",
-            icon=ft.Icons.ADD,
-            on_click=lambda _: on_new_tasting(),
-        ),
+        floating_action_button=fab,
         navigation_bar=ft.NavigationBar(
-            selected_index=selected_tab,
+            selected_index=active_tab,
             on_change=handle_nav_change,
             destinations=[
                 ft.NavigationBarDestination(
@@ -257,6 +456,15 @@ def build_journal_view(
                     icon=ft.Icons.COFFEE_OUTLINED,
                     selected_icon=ft.Icons.COFFEE,
                     label="Coffees",
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.STOREFRONT_OUTLINED,
+                    selected_icon=ft.Icons.STOREFRONT,
+                    label="Roasters",
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.PUBLIC,
+                    label="Origins",
                 ),
             ],
         ),

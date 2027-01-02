@@ -1,4 +1,4 @@
-"""Coffee detail view showing metadata and linked tasting entries."""
+"""Coffee detail view showing structured metadata and linked tasting entries."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from collections.abc import Callable
 import flet as ft
 
 from coffeelog.db import JournalRepository
-from coffeelog.models import ROAST_LEVELS, Coffee, TastingEntry
+from coffeelog.models import Origin, TastingEntry
 from coffeelog.storage import PhotoStorage
 from coffeelog.views._widgets import (
     confirm_dialog,
@@ -15,83 +15,12 @@ from coffeelog.views._widgets import (
     context_icon,
     flavour_badges,
     format_tasted_at,
+    origin_badges,
     rating_stars,
     responsive_body,
+    roaster_logo_avatar,
     show_snack,
 )
-
-
-def _open_edit_coffee_dialog(
-    page: ft.Page,
-    db: JournalRepository,
-    coffee: Coffee,
-    on_saved: Callable[[], None],
-) -> None:
-    name_field = ft.TextField(label="Coffee name *", value=coffee.name)
-    roaster_field = ft.TextField(label="Roaster", value=coffee.roaster or "")
-    origin_field = ft.TextField(label="Origin", value=coffee.origin or "")
-    process_field = ft.TextField(label="Process", value=coffee.process or "")
-    roast_dropdown = ft.Dropdown(
-        label="Roast level",
-        value=coffee.roast_level,
-        options=[ft.DropdownOption(key=level, text=level) for level in ROAST_LEVELS],
-    )
-    notes_field = ft.TextField(
-        label="Notes",
-        value=coffee.notes or "",
-        multiline=True,
-        min_lines=2,
-        max_lines=4,
-    )
-
-    async def handle_save(_: object = None) -> None:
-        try:
-            updated = Coffee(
-                id=coffee.id,
-                name=name_field.value or "",
-                roaster=roaster_field.value,
-                origin=origin_field.value,
-                process=process_field.value,
-                roast_level=roast_dropdown.value,
-                notes=notes_field.value,
-                created_at=coffee.created_at,
-            )
-            db.update_coffee(updated)
-            await db.persist()
-        except (ValueError, OSError) as exc:
-            if isinstance(exc, OSError):
-                db.update_coffee(coffee)
-            show_snack(page, str(exc), is_error=True)
-            return
-        page.pop_dialog()
-        show_snack(page, "Coffee updated")
-        on_saved()
-
-    dialog = ft.AlertDialog(
-        modal=True,
-        title=ft.Text("Edit coffee"),
-        content=ft.Container(
-            width=400,
-            content=ft.Column(
-                tight=True,
-                scroll=ft.ScrollMode.AUTO,
-                spacing=10,
-                controls=[
-                    name_field,
-                    roaster_field,
-                    origin_field,
-                    process_field,
-                    roast_dropdown,
-                    notes_field,
-                ],
-            ),
-        ),
-        actions=[
-            ft.TextButton(content="Cancel", on_click=lambda _: page.pop_dialog()),
-            ft.FilledButton(content="Save", on_click=handle_save),
-        ],
-    )
-    page.show_dialog(dialog)
 
 
 def _build_entry_card(
@@ -158,8 +87,11 @@ def build_coffee_detail_view(
     on_refresh: Callable[[], None],
     on_open_tasting: Callable[[str], None],
     on_log_tasting: Callable[[str], None],
+    on_edit: Callable[[str], None] | None = None,
+    on_open_roaster: Callable[[str], None] | None = None,
+    on_open_origin: Callable[[str], None] | None = None,
 ) -> ft.View:
-    """Build the coffee detail view showing metadata and linked tasting occasions."""
+    """Build the coffee detail view showing structured metadata and linked tasting occasions."""
     coffee = db.get_coffee(coffee_id)
     if coffee is None:
         return ft.View(
@@ -180,6 +112,12 @@ def build_coffee_detail_view(
             ],
         )
 
+    roaster = db.get_roaster(coffee.roaster_id) if coffee.roaster_id else None
+    origins: list[Origin] = []
+    for oid in coffee.origin_ids:
+        origin = db.get_origin(oid)
+        if origin is not None:
+            origins.append(origin)
     tastings = db.list_tastings_for_coffee(coffee.id)
 
     async def handle_delete() -> None:
@@ -204,9 +142,68 @@ def build_coffee_detail_view(
         )
 
     meta_rows: list[ft.Control] = []
+    if roaster is not None:
+        roaster_label_control: ft.Control
+        if on_open_roaster is not None:
+            roaster_label_control = ft.TextButton(
+                content=roaster.name,
+                on_click=lambda _, rid=roaster.id: on_open_roaster(rid),
+            )
+        else:
+            roaster_label_control = ft.Text(roaster.name, size=13, weight=ft.FontWeight.W_600)
+        roaster_details: list[ft.Control] = [
+            roaster_logo_avatar(storage, roaster.logo_rel_path, size=32),
+            roaster_label_control,
+        ]
+        if roaster.location:
+            roaster_details.append(
+                ft.Text(
+                    f"· {roaster.location}",
+                    size=12,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                )
+            )
+        meta_rows.append(
+            ft.Row(
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=96,
+                        content=ft.Text("Roaster", size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                    ),
+                    ft.Row(
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        wrap=True,
+                        expand=True,
+                        controls=roaster_details,
+                    ),
+                ],
+            )
+        )
+
+    if origins:
+        meta_rows.append(
+            ft.Row(
+                vertical_alignment=ft.CrossAxisAlignment.START,
+                controls=[
+                    ft.Container(
+                        width=96,
+                        content=ft.Text(
+                            "Origins" if len(origins) > 1 else "Origin",
+                            size=13,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                    ),
+                    ft.Container(
+                        expand=True,
+                        content=origin_badges(origins, on_open_origin=on_open_origin),
+                    ),
+                ],
+            )
+        )
+
     for label, value in (
-        ("Roaster", coffee.roaster),
-        ("Origin", coffee.origin),
         ("Process", coffee.process),
         ("Roast level", coffee.roast_level),
         ("Notes", coffee.notes),
@@ -280,23 +277,37 @@ def build_coffee_detail_view(
             )
         )
 
+    appbar_actions: list[ft.Control] = []
+    if on_edit is not None:
+        appbar_actions.append(
+            ft.IconButton(
+                icon=ft.Icons.EDIT,
+                tooltip="Edit coffee",
+                on_click=lambda _: on_edit(coffee.id),
+            )
+        )
+    else:
+        appbar_actions.append(
+            ft.IconButton(
+                icon=ft.Icons.REFRESH,
+                tooltip="Refresh",
+                on_click=lambda _: on_refresh(),
+            )
+        )
+    appbar_actions.append(
+        ft.IconButton(
+            icon=ft.Icons.DELETE_OUTLINE,
+            tooltip="Delete coffee",
+            on_click=confirm_delete,
+        )
+    )
+
     return ft.View(
         route=f"/coffees/{coffee.id}",
         scroll=ft.ScrollMode.AUTO,
         appbar=ft.AppBar(
             title=ft.Text(coffee.name),
-            actions=[
-                ft.IconButton(
-                    icon=ft.Icons.EDIT,
-                    tooltip="Edit coffee",
-                    on_click=lambda _: _open_edit_coffee_dialog(page, db, coffee, on_refresh),
-                ),
-                ft.IconButton(
-                    icon=ft.Icons.DELETE_OUTLINE,
-                    tooltip="Delete coffee",
-                    on_click=confirm_delete,
-                ),
-            ],
+            actions=appbar_actions,
         ),
         controls=[responsive_body(ft.Column(spacing=12, controls=body_controls))],
     )

@@ -1,16 +1,18 @@
-"""Unit tests for static-web browser persistence and bytes-based photo storage."""
+"""Unit tests for static-web browser persistence and bytes-based media storage."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
 
-from coffeelog.models import Coffee, FlavourSelection, TastingEntry
+from coffeelog.models import Coffee, FlavourSelection, Origin, Roaster, TastingEntry
 from coffeelog.web_store import (
     JOURNAL_STORAGE_KEY,
     PHOTO_STORAGE_PREFIX,
+    WEB_SCHEMA_VERSION,
     WebJournalRepository,
     WebPhotoStorage,
     is_web_runtime,
@@ -59,15 +61,26 @@ def test_is_web_runtime_detects_page_web_and_emscripten(
     assert is_web_runtime(None) is True
 
 
-def test_web_journal_persists_across_reload_and_cascades_deletes() -> None:
+def test_web_journal_persists_v2_entities_across_reload_and_unlinks_safely() -> None:
     async def _run() -> None:
         prefs = FakeSharedPreferences()
         repo = WebJournalRepository(prefs)
         assert await repo.load() is True
         assert repo.list_coffees() == []
 
+        barn = repo.create_roaster(
+            Roaster(name="The Barn", location="Berlin", logo_rel_path="logos/barn.png")
+        )
+        ethiopia = repo.create_origin(Origin(country="Ethiopia", region="Yirgacheffe"))
+        brazil = repo.create_origin(Origin(country="Brazil", region="Cerrado"))
+
         coffee = repo.create_coffee(
-            Coffee(name="Worka Sakaro", roaster="The Barn", origin="Ethiopia")
+            Coffee(
+                name="Worka Blend",
+                roaster_id=barn.id,
+                origin_ids=(ethiopia.id, brazil.id),
+                process="Anaerobic",
+            )
         )
         citrus = FlavourSelection(
             taxonomy_version="v1",
@@ -107,26 +120,131 @@ def test_web_journal_persists_across_reload_and_cascades_deletes() -> None:
         # Simulate full browser reload with a brand-new repository instance
         reloaded = WebJournalRepository(prefs)
         assert await reloaded.load() is True
-        assert [c.name for c in reloaded.list_coffees()] == ["Worka Sakaro"]
+        assert [r.name for r in reloaded.list_roasters()] == ["The Barn"]
+        assert [o.country for o in reloaded.list_origins()] == ["Brazil", "Ethiopia"]
+        assert reloaded.list_roasters_with_counts()[0][1] == 1
+        assert reloaded.list_origins_with_counts()[0][1] == 1
+        assert reloaded.list_process_methods() == ["Anaerobic"]
+        assert set(reloaded.referenced_photo_paths()) == {"photos/t-home.jpg", "logos/barn.png"}
+
+        restored_coffee = reloaded.get_coffee(coffee.id)
+        assert restored_coffee is not None
+        assert restored_coffee.roaster_id == barn.id
+        assert restored_coffee.origin_ids == (ethiopia.id, brazil.id)
         assert reloaded.list_coffees_with_counts()[0][1] == 2
         assert reloaded.list_place_labels() == ["Bonanza Café", "Home"]
 
         recent = reloaded.list_recent_tastings()
         assert [item.tasting.id for item in recent] == [cafe.id, home.id]
+        assert recent[0].coffee_roaster == "The Barn"
+        assert recent[0].coffee_roaster_logo_rel_path == "logos/barn.png"
         restored_home = reloaded.get_tasting(home.id)
         assert restored_home is not None
         assert restored_home.flavours == (citrus,)
         assert restored_home.photo_rel_path == "photos/t-home.jpg"
 
-        # Cascade delete returns attached photos and persists removal
-        removed_photos = reloaded.delete_coffee(coffee.id)
-        assert removed_photos == ["photos/t-home.jpg"]
+        # Safe unlink deletion of roaster and origin keeps coffee and tastings intact
+        removed_logo = reloaded.delete_roaster(barn.id)
+        assert removed_logo == "logos/barn.png"
+        assert reloaded.delete_origin(brazil.id) is True
         await reloaded.persist()
+
+        after_unlink = WebJournalRepository(prefs)
+        assert await after_unlink.load() is True
+        kept_coffee = after_unlink.get_coffee(coffee.id)
+        assert kept_coffee is not None
+        assert kept_coffee.roaster_id is None
+        assert kept_coffee.origin_ids == (ethiopia.id,)
+        assert len(after_unlink.list_tastings_for_coffee(coffee.id)) == 2
+
+        # Cascade delete coffee returns attached photos and persists removal
+        removed_photos = after_unlink.delete_coffee(coffee.id)
+        assert removed_photos == ["photos/t-home.jpg"]
+        await after_unlink.persist()
 
         after_delete = WebJournalRepository(prefs)
         assert await after_delete.load() is True
         assert after_delete.list_coffees() == []
         assert after_delete.list_recent_tastings() == []
+
+    asyncio.run(_run())
+
+
+def test_web_journal_migrates_legacy_v1_snapshot_to_v2() -> None:
+    async def _run() -> None:
+        prefs = FakeSharedPreferences()
+        legacy_payload = {
+            "schema_version": 1,
+            "coffees": [
+                {
+                    "id": "c1",
+                    "name": "Worka",
+                    "roaster": "The Barn",
+                    "origin": "Ethiopia",
+                    "process": "Washed",
+                    "roast_level": "Light",
+                    "notes": None,
+                    "created_at": "2026-12-01T08:00:00+00:00",
+                    "updated_at": "2026-12-01T08:00:00+00:00",
+                },
+                {
+                    "id": "c2",
+                    "name": "Kenya AA",
+                    "roaster": "  the barn ",
+                    "origin": "Kenya",
+                    "process": None,
+                    "roast_level": None,
+                    "notes": None,
+                    "created_at": "2026-12-02T08:00:00+00:00",
+                    "updated_at": "2026-12-02T08:00:00+00:00",
+                },
+            ],
+            "tastings": [
+                {
+                    "id": "t1",
+                    "coffee_id": "c1",
+                    "tasted_at": "2026-12-03T08:00:00+00:00",
+                    "place_label": "Home",
+                    "context_type": "home",
+                    "brew_method": "Pour-over",
+                    "prep_notes": None,
+                    "rating": 5,
+                    "impressions": "Floral",
+                    "photo_rel_path": None,
+                    "flavours": [],
+                    "created_at": "2026-12-03T08:00:00+00:00",
+                    "updated_at": "2026-12-03T08:00:00+00:00",
+                }
+            ],
+        }
+        prefs.data[JOURNAL_STORAGE_KEY] = json.dumps(legacy_payload)
+
+        repo = WebJournalRepository(prefs)
+        assert await repo.load() is True
+        assert repo.migrated_from_v1 is True
+        roasters = repo.list_roasters()
+        assert len(roasters) == 1
+        assert roasters[0].name == "The Barn"
+        assert [o.country for o in repo.list_origins()] == ["Ethiopia", "Kenya"]
+
+        c1 = repo.get_coffee("c1")
+        c2 = repo.get_coffee("c2")
+        assert c1 is not None and c2 is not None
+        assert c1.roaster_id == roasters[0].id
+        assert c2.roaster_id == roasters[0].id
+        assert len(c1.origin_ids) == 1
+        assert len(c2.origin_ids) == 1
+        assert repo.get_tasting("t1") is not None
+
+        await repo.persist()
+        assert repo.migrated_from_v1 is False
+        saved = json.loads(prefs.data[JOURNAL_STORAGE_KEY])
+        assert saved["schema_version"] == WEB_SCHEMA_VERSION
+
+        reloaded = WebJournalRepository(prefs)
+        assert await reloaded.load() is True
+        assert reloaded.migrated_from_v1 is False
+        assert len(reloaded.list_roasters()) == 1
 
     asyncio.run(_run())
 
@@ -149,7 +267,7 @@ def test_web_journal_recovers_gracefully_from_corrupt_storage() -> None:
     asyncio.run(_run())
 
 
-def test_web_photo_storage_persists_replaces_removes_and_handles_quota() -> None:
+def test_web_photo_and_logo_storage_persists_replaces_removes_and_handles_quota() -> None:
     async def _run() -> None:
         prefs = FakeSharedPreferences()
         photos = WebPhotoStorage(prefs, max_photo_bytes=1024)
@@ -159,22 +277,32 @@ def test_web_photo_storage_persists_replaces_removes_and_handles_quota() -> None
         assert photos.resolve_photo_path(rel) is None
         await photos.persist_photo(rel, b"\xff\xd8\xffdemo-jpg")
 
+        logo_rel = photos.save_logo_bytes(b"\x89PNGlogo", "brand.PNG", "r1")
+        assert logo_rel == "logos/r1.png"
+        await photos.persist_photo(logo_rel, b"\x89PNGlogo")
+
         # Reload into a new instance
         reloaded_photos = WebPhotoStorage(prefs, max_photo_bytes=1024)
-        await reloaded_photos.load([rel])
+        await reloaded_photos.load([rel, logo_rel])
         assert reloaded_photos.read_photo_bytes(rel) == b"\xff\xd8\xffdemo-jpg"
+        assert reloaded_photos.read_photo_bytes(logo_rel) == b"\x89PNGlogo"
 
-        # Remove persisted photo
-        await reloaded_photos.remove_persisted_photos([rel])
+        # Remove persisted photo and logo
+        await reloaded_photos.remove_persisted_photos([rel, logo_rel])
         assert reloaded_photos.read_photo_bytes(rel) is None
+        assert reloaded_photos.read_photo_bytes(logo_rel) is None
         assert f"{PHOTO_STORAGE_PREFIX}{rel}" not in prefs.data
+        assert f"{PHOTO_STORAGE_PREFIX}{logo_rel}" not in prefs.data
 
-        # Unsupported extension and oversized image rejected cleanly
+        # Unsupported extension and oversized image rejected cleanly (for both photo & logo)
         with pytest.raises(ValueError, match="Unsupported photo extension"):
             reloaded_photos.save_photo_bytes(b"data", "notes.txt", "t2")
 
+        with pytest.raises(ValueError, match="Unsupported photo extension"):
+            reloaded_photos.save_logo_bytes(b"data", "logo.svg", "r2")
+
         with pytest.raises(ValueError, match="too large"):
-            reloaded_photos.save_photo_bytes(b"x" * 2048, "huge.png", "t2")
+            reloaded_photos.save_logo_bytes(b"x" * 2048, "huge.png", "r2")
 
         # Quota error on persist rolls back in-memory cache and preserves journal data
         quota_prefs = FakeSharedPreferences(fail_prefix=PHOTO_STORAGE_PREFIX)
@@ -183,7 +311,7 @@ def test_web_photo_storage_persists_replaces_removes_and_handles_quota() -> None
         await journal.persist()
 
         quota_photos = WebPhotoStorage(quota_prefs, max_photo_bytes=1024)
-        rel_quota = quota_photos.save_photo_bytes(b"small", "pic.png", "t3")
+        rel_quota = quota_photos.save_logo_bytes(b"small", "logo.png", "r3")
         with pytest.raises(OSError, match="quota"):
             await quota_photos.persist_photo(rel_quota, b"small")
         assert quota_photos.read_photo_bytes(rel_quota) is None

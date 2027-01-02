@@ -11,24 +11,58 @@ from typing import Protocol, runtime_checkable
 from coffeelog.models import (
     Coffee,
     FlavourSelection,
+    Origin,
+    Roaster,
     TastingEntry,
     TastingWithCoffee,
+    new_id,
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-_SCHEMA_V1 = """
+_SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS roasters (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    location TEXT,
+    logo_rel_path TEXT,
+    website TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS origins (
+    id TEXT PRIMARY KEY,
+    country TEXT NOT NULL,
+    region TEXT,
+    producer TEXT,
+    altitude TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS coffees (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    roaster TEXT,
-    origin TEXT,
+    roaster_id TEXT,
     process TEXT,
     roast_level TEXT,
     notes TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (roaster_id) REFERENCES roasters (id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS coffee_origins (
+    coffee_id TEXT NOT NULL,
+    origin_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (coffee_id, origin_id),
+    FOREIGN KEY (coffee_id) REFERENCES coffees (id) ON DELETE CASCADE,
+    FOREIGN KEY (origin_id) REFERENCES origins (id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS tasting_entries (
@@ -58,6 +92,10 @@ CREATE TABLE IF NOT EXISTS tasting_flavours (
     FOREIGN KEY (tasting_id) REFERENCES tasting_entries (id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_coffees_roaster_id
+    ON coffees (roaster_id);
+CREATE INDEX IF NOT EXISTS idx_coffee_origins_origin_id
+    ON coffee_origins (origin_id);
 CREATE INDEX IF NOT EXISTS idx_tasting_entries_coffee_id
     ON tasting_entries (coffee_id);
 CREATE INDEX IF NOT EXISTS idx_tasting_entries_tasted_at
@@ -67,12 +105,38 @@ CREATE INDEX IF NOT EXISTS idx_tasting_entries_place_label
 """
 
 
-def _row_to_coffee(row: sqlite3.Row) -> Coffee:
+def _row_to_roaster(row: sqlite3.Row) -> Roaster:
+    return Roaster(
+        id=row["id"],
+        name=row["name"],
+        location=row["location"],
+        logo_rel_path=row["logo_rel_path"],
+        website=row["website"],
+        notes=row["notes"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_origin(row: sqlite3.Row) -> Origin:
+    return Origin(
+        id=row["id"],
+        country=row["country"],
+        region=row["region"],
+        producer=row["producer"],
+        altitude=row["altitude"],
+        notes=row["notes"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_coffee(row: sqlite3.Row, origin_ids: tuple[str, ...] = ()) -> Coffee:
     return Coffee(
         id=row["id"],
         name=row["name"],
-        roaster=row["roaster"],
-        origin=row["origin"],
+        roaster_id=row["roaster_id"],
+        origin_ids=origin_ids,
         process=row["process"],
         roast_level=row["roast_level"],
         notes=row["notes"],
@@ -113,10 +177,24 @@ def _row_to_tasting(row: sqlite3.Row, flavours: tuple[FlavourSelection, ...]) ->
 class JournalRepository(Protocol):
     """Repository contract implemented by native SQLite and static-web stores."""
 
+    def create_roaster(self, roaster: Roaster) -> Roaster: ...
+    def get_roaster(self, roaster_id: str) -> Roaster | None: ...
+    def list_roasters(self) -> list[Roaster]: ...
+    def list_roasters_with_counts(self) -> list[tuple[Roaster, int]]: ...
+    def update_roaster(self, roaster: Roaster) -> tuple[Roaster, str | None]: ...
+    def delete_roaster(self, roaster_id: str) -> str | None: ...
+    def create_origin(self, origin: Origin) -> Origin: ...
+    def get_origin(self, origin_id: str) -> Origin | None: ...
+    def list_origins(self) -> list[Origin]: ...
+    def list_origins_with_counts(self) -> list[tuple[Origin, int]]: ...
+    def update_origin(self, origin: Origin) -> Origin: ...
+    def delete_origin(self, origin_id: str) -> bool: ...
     def create_coffee(self, coffee: Coffee) -> Coffee: ...
     def get_coffee(self, coffee_id: str) -> Coffee | None: ...
     def list_coffees(self) -> list[Coffee]: ...
     def list_coffees_with_counts(self) -> list[tuple[Coffee, int]]: ...
+    def list_coffees_for_roaster(self, roaster_id: str) -> list[tuple[Coffee, int]]: ...
+    def list_coffees_for_origin(self, origin_id: str) -> list[tuple[Coffee, int]]: ...
     def update_coffee(self, coffee: Coffee) -> Coffee: ...
     def delete_coffee(self, coffee_id: str) -> list[str]: ...
     def create_tasting(self, entry: TastingEntry) -> TastingEntry: ...
@@ -126,6 +204,7 @@ class JournalRepository(Protocol):
     def update_tasting(self, entry: TastingEntry) -> tuple[TastingEntry, str | None]: ...
     def delete_tasting(self, tasting_id: str) -> str | None: ...
     def list_place_labels(self) -> list[str]: ...
+    def list_process_methods(self) -> list[str]: ...
     async def persist(self) -> None: ...
 
 
@@ -158,31 +237,422 @@ class CoffeeJournalDB:
 
     def init_schema(self) -> None:
         """Apply idempotent schema migrations up to SCHEMA_VERSION."""
-        with self._connect() as conn:
-            current = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if current < 1:
-                conn.executescript(_SCHEMA_V1)
+        current = self.get_user_version()
+        if current < 1:
+            with self._connect() as conn:
+                conn.executescript(_SCHEMA_V2)
                 conn.execute("PRAGMA foreign_keys = ON")
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            return
+
+        if current == 1:
+            self._migrate_v1_to_v2()
+
+    def _migrate_v1_to_v2(self) -> None:
+        """Atomically migrate a v1 SQLite database to v2 with structured roasters and origins."""
+        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("BEGIN")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS roasters (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    location TEXT,
+                    logo_rel_path TEXT,
+                    website TEXT,
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS origins (
+                    id TEXT PRIMARY KEY,
+                    country TEXT NOT NULL,
+                    region TEXT,
+                    producer TEXT,
+                    altitude TEXT,
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS coffee_origins (
+                    coffee_id TEXT NOT NULL,
+                    origin_id TEXT NOT NULL,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (coffee_id, origin_id),
+                    FOREIGN KEY (coffee_id) REFERENCES coffees (id) ON DELETE CASCADE,
+                    FOREIGN KEY (origin_id) REFERENCES origins (id) ON DELETE CASCADE
+                )
+                """
+            )
+
+            legacy_coffees = conn.execute(
+                """
+                SELECT id, name, roaster, origin, process, roast_level, notes,
+                       created_at, updated_at
+                FROM coffees
+                ORDER BY created_at ASC, id ASC
+                """
+            ).fetchall()
+
+            roasters_by_key: dict[str, str] = {}
+            origins_by_key: dict[str, str] = {}
+            migrated_coffees: list[tuple[object, ...]] = []
+            migrated_links: list[tuple[str, str, int]] = []
+
+            for row in legacy_coffees:
+                roaster_id: str | None = None
+                raw_roaster = (row["roaster"] or "").strip()
+                if raw_roaster:
+                    r_key = raw_roaster.casefold()
+                    roaster_id = roasters_by_key.get(r_key)
+                    if roaster_id is None:
+                        roaster_id = new_id()
+                        roasters_by_key[r_key] = roaster_id
+                        conn.execute(
+                            """
+                            INSERT INTO roasters (
+                                id, name, location, logo_rel_path, website, notes,
+                                created_at, updated_at
+                            ) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)
+                            """,
+                            (roaster_id, raw_roaster, row["created_at"], row["updated_at"]),
+                        )
+
+                raw_origin = (row["origin"] or "").strip()
+                if raw_origin:
+                    o_key = raw_origin.casefold()
+                    origin_id = origins_by_key.get(o_key)
+                    if origin_id is None:
+                        origin_id = new_id()
+                        origins_by_key[o_key] = origin_id
+                        conn.execute(
+                            """
+                            INSERT INTO origins (
+                                id, country, region, producer, altitude, notes,
+                                created_at, updated_at
+                            ) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)
+                            """,
+                            (origin_id, raw_origin, row["created_at"], row["updated_at"]),
+                        )
+                    migrated_links.append((row["id"], origin_id, 0))
+
+                migrated_coffees.append(
+                    (
+                        row["id"],
+                        row["name"],
+                        roaster_id,
+                        row["process"],
+                        row["roast_level"],
+                        row["notes"],
+                        row["created_at"],
+                        row["updated_at"],
+                    )
+                )
+
+            conn.execute(
+                """
+                CREATE TABLE coffees_v2 (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    roaster_id TEXT,
+                    process TEXT,
+                    roast_level TEXT,
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (roaster_id) REFERENCES roasters (id) ON DELETE SET NULL
+                )
+                """
+            )
+            if migrated_coffees:
+                conn.executemany(
+                    """
+                    INSERT INTO coffees_v2 (
+                        id, name, roaster_id, process, roast_level, notes,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    migrated_coffees,
+                )
+            conn.execute("DROP TABLE coffees")
+            conn.execute("ALTER TABLE coffees_v2 RENAME TO coffees")
+
+            if migrated_links:
+                conn.executemany(
+                    """
+                    INSERT INTO coffee_origins (coffee_id, origin_id, position)
+                    VALUES (?, ?, ?)
+                    """,
+                    migrated_links,
+                )
+
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_coffees_roaster_id ON coffees (roaster_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_coffee_origins_origin_id ON coffee_origins (origin_id)"
+            )
+            conn.execute("PRAGMA user_version = 2")
+            conn.execute("COMMIT")
+
+            conn.execute("PRAGMA foreign_keys = ON")
+            fk_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_issues:
+                raise RuntimeError(f"Foreign key check failed after v1->v2 migration: {fk_issues}")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Roaster CRUD
+    # ------------------------------------------------------------------
+
+    def create_roaster(self, roaster: Roaster) -> Roaster:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO roasters (
+                    id, name, location, logo_rel_path, website, notes,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    roaster.id,
+                    roaster.name,
+                    roaster.location,
+                    roaster.logo_rel_path,
+                    roaster.website,
+                    roaster.notes,
+                    roaster.created_at,
+                    roaster.updated_at,
+                ),
+            )
+        return roaster
+
+    def get_roaster(self, roaster_id: str) -> Roaster | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM roasters WHERE id = ?", (roaster_id,)).fetchone()
+            return _row_to_roaster(row) if row is not None else None
+
+    def list_roasters(self) -> list[Roaster]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM roasters ORDER BY name COLLATE NOCASE, created_at DESC"
+            ).fetchall()
+            return [_row_to_roaster(row) for row in rows]
+
+    def list_roasters_with_counts(self) -> list[tuple[Roaster, int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.*, COUNT(c.id) AS coffee_count
+                FROM roasters r
+                LEFT JOIN coffees c ON c.roaster_id = r.id
+                GROUP BY r.id
+                ORDER BY r.name COLLATE NOCASE, r.created_at DESC
+                """
+            ).fetchall()
+            return [(_row_to_roaster(row), int(row["coffee_count"])) for row in rows]
+
+    def update_roaster(self, roaster: Roaster) -> tuple[Roaster, str | None]:
+        """Update a roaster and return (roaster, replaced_logo_rel_path)."""
+        roaster.updated_at = utc_now_iso()
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT logo_rel_path FROM roasters WHERE id = ?",
+                (roaster.id,),
+            ).fetchone()
+            if existing is None:
+                raise KeyError(f"Roaster not found: {roaster.id}")
+            old_logo: str | None = existing["logo_rel_path"]
+
+            conn.execute(
+                """
+                UPDATE roasters
+                SET name = ?, location = ?, logo_rel_path = ?, website = ?,
+                    notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    roaster.name,
+                    roaster.location,
+                    roaster.logo_rel_path,
+                    roaster.website,
+                    roaster.notes,
+                    roaster.updated_at,
+                    roaster.id,
+                ),
+            )
+        removed_logo = old_logo if old_logo and old_logo != roaster.logo_rel_path else None
+        return roaster, removed_logo
+
+    def delete_roaster(self, roaster_id: str) -> str | None:
+        """Delete a roaster (unlinking referencing coffees) and return its logo path if any."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT logo_rel_path FROM roasters WHERE id = ?",
+                (roaster_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            logo_rel_path: str | None = row["logo_rel_path"]
+            conn.execute("DELETE FROM roasters WHERE id = ?", (roaster_id,))
+            return logo_rel_path
+
+    # ------------------------------------------------------------------
+    # Origin CRUD
+    # ------------------------------------------------------------------
+
+    def create_origin(self, origin: Origin) -> Origin:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO origins (
+                    id, country, region, producer, altitude, notes,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    origin.id,
+                    origin.country,
+                    origin.region,
+                    origin.producer,
+                    origin.altitude,
+                    origin.notes,
+                    origin.created_at,
+                    origin.updated_at,
+                ),
+            )
+        return origin
+
+    def get_origin(self, origin_id: str) -> Origin | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM origins WHERE id = ?", (origin_id,)).fetchone()
+            return _row_to_origin(row) if row is not None else None
+
+    def list_origins(self) -> list[Origin]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM origins
+                ORDER BY country COLLATE NOCASE,
+                         COALESCE(region, '') COLLATE NOCASE,
+                         COALESCE(producer, '') COLLATE NOCASE,
+                         created_at DESC
+                """
+            ).fetchall()
+            return [_row_to_origin(row) for row in rows]
+
+    def list_origins_with_counts(self) -> list[tuple[Origin, int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT o.*, COUNT(co.coffee_id) AS coffee_count
+                FROM origins o
+                LEFT JOIN coffee_origins co ON co.origin_id = o.id
+                GROUP BY o.id
+                ORDER BY o.country COLLATE NOCASE,
+                         COALESCE(o.region, '') COLLATE NOCASE,
+                         COALESCE(o.producer, '') COLLATE NOCASE,
+                         o.created_at DESC
+                """
+            ).fetchall()
+            return [(_row_to_origin(row), int(row["coffee_count"])) for row in rows]
+
+    def update_origin(self, origin: Origin) -> Origin:
+        origin.updated_at = utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE origins
+                SET country = ?, region = ?, producer = ?, altitude = ?,
+                    notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    origin.country,
+                    origin.region,
+                    origin.producer,
+                    origin.altitude,
+                    origin.notes,
+                    origin.updated_at,
+                    origin.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"Origin not found: {origin.id}")
+        return origin
+
+    def delete_origin(self, origin_id: str) -> bool:
+        """Delete an origin (unlinking referencing coffees) and return whether a row was removed."""
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM origins WHERE id = ?", (origin_id,))
+            return cursor.rowcount > 0
 
     # ------------------------------------------------------------------
     # Coffee CRUD
     # ------------------------------------------------------------------
+
+    def _fetch_coffee_origins_map(
+        self, conn: sqlite3.Connection, coffee_ids: list[str]
+    ) -> dict[str, tuple[str, ...]]:
+        if not coffee_ids:
+            return {}
+        placeholders = ",".join("?" for _ in coffee_ids)
+        rows = conn.execute(
+            f"""
+            SELECT coffee_id, origin_id FROM coffee_origins
+            WHERE coffee_id IN ({placeholders})
+            ORDER BY position ASC, origin_id ASC
+            """,
+            coffee_ids,
+        ).fetchall()
+        grouped: dict[str, list[str]] = {cid: [] for cid in coffee_ids}
+        for row in rows:
+            grouped[row["coffee_id"]].append(row["origin_id"])
+        return {cid: tuple(oids) for cid, oids in grouped.items()}
+
+    def _replace_coffee_origins(
+        self, conn: sqlite3.Connection, coffee_id: str, origin_ids: tuple[str, ...]
+    ) -> None:
+        conn.execute("DELETE FROM coffee_origins WHERE coffee_id = ?", (coffee_id,))
+        if origin_ids:
+            conn.executemany(
+                """
+                INSERT INTO coffee_origins (coffee_id, origin_id, position)
+                VALUES (?, ?, ?)
+                """,
+                [(coffee_id, origin_id, idx) for idx, origin_id in enumerate(origin_ids)],
+            )
 
     def create_coffee(self, coffee: Coffee) -> Coffee:
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO coffees (
-                    id, name, roaster, origin, process, roast_level, notes,
+                    id, name, roaster_id, process, roast_level, notes,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     coffee.id,
                     coffee.name,
-                    coffee.roaster,
-                    coffee.origin,
+                    coffee.roaster_id,
                     coffee.process,
                     coffee.roast_level,
                     coffee.notes,
@@ -190,19 +660,24 @@ class CoffeeJournalDB:
                     coffee.updated_at,
                 ),
             )
+            self._replace_coffee_origins(conn, coffee.id, coffee.origin_ids)
         return coffee
 
     def get_coffee(self, coffee_id: str) -> Coffee | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM coffees WHERE id = ?", (coffee_id,)).fetchone()
-            return _row_to_coffee(row) if row is not None else None
+            if row is None:
+                return None
+            origins_map = self._fetch_coffee_origins_map(conn, [coffee_id])
+            return _row_to_coffee(row, origins_map.get(coffee_id, ()))
 
     def list_coffees(self) -> list[Coffee]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM coffees ORDER BY name COLLATE NOCASE, created_at DESC"
             ).fetchall()
-            return [_row_to_coffee(row) for row in rows]
+            origins_map = self._fetch_coffee_origins_map(conn, [row["id"] for row in rows])
+            return [_row_to_coffee(row, origins_map.get(row["id"], ())) for row in rows]
 
     def list_coffees_with_counts(self) -> list[tuple[Coffee, int]]:
         with self._connect() as conn:
@@ -215,7 +690,50 @@ class CoffeeJournalDB:
                 ORDER BY c.name COLLATE NOCASE, c.created_at DESC
                 """
             ).fetchall()
-            return [(_row_to_coffee(row), int(row["tasting_count"])) for row in rows]
+            origins_map = self._fetch_coffee_origins_map(conn, [row["id"] for row in rows])
+            return [
+                (_row_to_coffee(row, origins_map.get(row["id"], ())), int(row["tasting_count"]))
+                for row in rows
+            ]
+
+    def list_coffees_for_roaster(self, roaster_id: str) -> list[tuple[Coffee, int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.*, COUNT(t.id) AS tasting_count
+                FROM coffees c
+                LEFT JOIN tasting_entries t ON t.coffee_id = c.id
+                WHERE c.roaster_id = ?
+                GROUP BY c.id
+                ORDER BY c.name COLLATE NOCASE, c.created_at DESC
+                """,
+                (roaster_id,),
+            ).fetchall()
+            origins_map = self._fetch_coffee_origins_map(conn, [row["id"] for row in rows])
+            return [
+                (_row_to_coffee(row, origins_map.get(row["id"], ())), int(row["tasting_count"]))
+                for row in rows
+            ]
+
+    def list_coffees_for_origin(self, origin_id: str) -> list[tuple[Coffee, int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.*, COUNT(t.id) AS tasting_count
+                FROM coffees c
+                JOIN coffee_origins co ON co.coffee_id = c.id
+                LEFT JOIN tasting_entries t ON t.coffee_id = c.id
+                WHERE co.origin_id = ?
+                GROUP BY c.id
+                ORDER BY c.name COLLATE NOCASE, c.created_at DESC
+                """,
+                (origin_id,),
+            ).fetchall()
+            origins_map = self._fetch_coffee_origins_map(conn, [row["id"] for row in rows])
+            return [
+                (_row_to_coffee(row, origins_map.get(row["id"], ())), int(row["tasting_count"]))
+                for row in rows
+            ]
 
     def update_coffee(self, coffee: Coffee) -> Coffee:
         coffee.updated_at = utc_now_iso()
@@ -223,14 +741,13 @@ class CoffeeJournalDB:
             cursor = conn.execute(
                 """
                 UPDATE coffees
-                SET name = ?, roaster = ?, origin = ?, process = ?,
+                SET name = ?, roaster_id = ?, process = ?,
                     roast_level = ?, notes = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     coffee.name,
-                    coffee.roaster,
-                    coffee.origin,
+                    coffee.roaster_id,
                     coffee.process,
                     coffee.roast_level,
                     coffee.notes,
@@ -240,6 +757,7 @@ class CoffeeJournalDB:
             )
             if cursor.rowcount == 0:
                 raise KeyError(f"Coffee not found: {coffee.id}")
+            self._replace_coffee_origins(conn, coffee.id, coffee.origin_ids)
         return coffee
 
     def delete_coffee(self, coffee_id: str) -> list[str]:
@@ -360,9 +878,12 @@ class CoffeeJournalDB:
 
     def list_recent_tastings(self, limit: int | None = None) -> list[TastingWithCoffee]:
         query = """
-            SELECT t.*, c.name AS coffee_name, c.roaster AS coffee_roaster
+            SELECT t.*, c.name AS coffee_name,
+                   r.name AS coffee_roaster,
+                   r.logo_rel_path AS coffee_roaster_logo_rel_path
             FROM tasting_entries t
             JOIN coffees c ON c.id = t.coffee_id
+            LEFT JOIN roasters r ON r.id = c.roaster_id
             ORDER BY t.tasted_at DESC, t.created_at DESC
         """
         params: tuple[object, ...] = ()
@@ -377,6 +898,7 @@ class CoffeeJournalDB:
                     tasting=_row_to_tasting(row, flavours_map.get(row["id"], ())),
                     coffee_name=row["coffee_name"],
                     coffee_roaster=row["coffee_roaster"],
+                    coffee_roaster_logo_rel_path=row["coffee_roaster_logo_rel_path"],
                 )
                 for row in rows
             ]
@@ -443,6 +965,22 @@ class CoffeeJournalDB:
                 """
             ).fetchall()
             return [row["place_label"] for row in rows]
+
+    def list_process_methods(self) -> list[str]:
+        """Return distinct previously saved non-empty coffee process values."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT process FROM coffees
+                WHERE process IS NOT NULL AND TRIM(process) != ''
+                ORDER BY process COLLATE NOCASE
+                """
+            ).fetchall()
+            seen: dict[str, str] = {}
+            for row in rows:
+                val = str(row["process"]).strip()
+                seen.setdefault(val.casefold(), val)
+            return sorted(seen.values(), key=str.casefold)
 
     async def persist(self) -> None:
         """No-op for native SQLite because mutations commit directly to disk."""

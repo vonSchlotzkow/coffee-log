@@ -7,6 +7,7 @@ from collections.abc import Callable
 import flet as ft
 
 from coffeelog.db import JournalRepository
+from coffeelog.models import Origin
 from coffeelog.storage import PhotoStorage
 from coffeelog.views._widgets import (
     confirm_dialog,
@@ -14,8 +15,10 @@ from coffeelog.views._widgets import (
     context_icon,
     flavour_badges,
     format_tasted_at,
+    origin_badges,
     rating_stars,
     responsive_body,
+    roaster_logo_avatar,
     show_snack,
 )
 
@@ -29,6 +32,8 @@ def build_tasting_detail_view(
     on_back: Callable[[], None],
     on_open_coffee: Callable[[str], None],
     on_edit: Callable[[str], None],
+    on_open_roaster: Callable[[str], None] | None = None,
+    on_open_origin: Callable[[str], None] | None = None,
 ) -> ft.View:
     """Build the read-only tasting entry detail view."""
     entry = db.get_tasting(tasting_id)
@@ -53,6 +58,13 @@ def build_tasting_detail_view(
 
     coffee = db.get_coffee(entry.coffee_id)
     coffee_name = coffee.name if coffee else "Unknown coffee"
+    roaster = db.get_roaster(coffee.roaster_id) if coffee and coffee.roaster_id else None
+    origins: list[Origin] = []
+    if coffee is not None:
+        for oid in coffee.origin_ids:
+            origin = db.get_origin(oid)
+            if origin is not None:
+                origins.append(origin)
 
     async def handle_delete() -> None:
         removed_photo = db.delete_tasting(entry.id)
@@ -75,6 +87,48 @@ def build_tasting_detail_view(
             on_confirm=handle_delete,
         )
 
+    coffee_meta_controls: list[ft.Control] = []
+    if roaster is not None:
+        roaster_control: ft.Control
+        if on_open_roaster is not None:
+            roaster_control = ft.TextButton(
+                content=roaster.name,
+                on_click=lambda _, rid=roaster.id: on_open_roaster(rid),
+            )
+        else:
+            roaster_control = ft.Text(roaster.name, size=13, color=ft.Colors.ON_SURFACE_VARIANT)
+        coffee_meta_controls.append(
+            ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    roaster_logo_avatar(storage, roaster.logo_rel_path, size=28),
+                    roaster_control,
+                    *(
+                        [
+                            ft.Text(
+                                f"· {roaster.location}",
+                                size=12,
+                                color=ft.Colors.ON_SURFACE_VARIANT,
+                            )
+                        ]
+                        if roaster.location
+                        else []
+                    ),
+                ],
+            )
+        )
+    if origins:
+        coffee_meta_controls.append(origin_badges(origins, on_open_origin=on_open_origin))
+    if coffee is not None and coffee.process:
+        coffee_meta_controls.append(
+            ft.Text(
+                f"Process: {coffee.process}",
+                size=12,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+            )
+        )
+
     body_controls: list[ft.Control] = [
         ft.Card(
             content=ft.Container(
@@ -94,6 +148,7 @@ def build_tasting_detail_view(
                                 rating_stars(entry.rating, size=20),
                             ],
                         ),
+                        *coffee_meta_controls,
                         ft.Text(
                             format_tasted_at(entry.tasted_at),
                             size=12,

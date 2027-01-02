@@ -1,4 +1,4 @@
-"""App data directory resolution and local photo storage helpers."""
+"""App data directory resolution and local media (photo and logo) storage helpers."""
 
 from __future__ import annotations
 
@@ -12,17 +12,28 @@ from typing import Protocol, runtime_checkable
 APP_DIR_NAME = "CoffeeLog"
 DB_FILENAME = "coffeelog.db"
 PHOTOS_DIR_NAME = "photos"
+LOGOS_DIR_NAME = "logos"
+MEDIA_DIR_NAMES: frozenset[str] = frozenset({PHOTOS_DIR_NAME, LOGOS_DIR_NAME})
 ALLOWED_PHOTO_EXTENSIONS: frozenset[str] = frozenset(
     {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif"}
 )
 
 
+def _validate_media_id(item_id: str, *, field_label: str, storage_label: str) -> str:
+    cleaned_id = (item_id or "").strip()
+    if not cleaned_id or "/" in cleaned_id or "\\" in cleaned_id or ".." in cleaned_id:
+        raise ValueError(f"Invalid {field_label} for {storage_label} storage: {item_id!r}")
+    return cleaned_id
+
+
 def validate_tasting_id(tasting_id: str) -> str:
     """Validate and normalize a tasting identifier for photo keys and filenames."""
-    cleaned_id = (tasting_id or "").strip()
-    if not cleaned_id or "/" in cleaned_id or "\\" in cleaned_id or ".." in cleaned_id:
-        raise ValueError(f"Invalid tasting_id for photo storage: {tasting_id!r}")
-    return cleaned_id
+    return _validate_media_id(tasting_id, field_label="tasting_id", storage_label="photo")
+
+
+def validate_roaster_id(roaster_id: str) -> str:
+    """Validate and normalize a roaster identifier for logo keys and filenames."""
+    return _validate_media_id(roaster_id, field_label="roaster_id", storage_label="logo")
 
 
 def validate_photo_extension(filename_or_path: Path | str) -> str:
@@ -35,13 +46,15 @@ def validate_photo_extension(filename_or_path: Path | str) -> str:
 
 
 def is_safe_photo_rel_path(rel_path: str | None) -> bool:
-    """Return whether a relative photo path stays safely under ``photos/``."""
+    """Return whether a relative media path stays safely under ``photos/`` or ``logos/``."""
     if not rel_path or not rel_path.strip():
         return False
     candidate = Path(rel_path)
     if candidate.is_absolute():
         return False
-    return ".." not in candidate.parts
+    if ".." in candidate.parts:
+        return False
+    return len(candidate.parts) == 2 and candidate.parts[0] in MEDIA_DIR_NAMES
 
 
 def resolve_app_data_dir(override: Path | str | None = None) -> Path:
@@ -67,10 +80,12 @@ def resolve_app_data_dir(override: Path | str | None = None) -> Path:
 
 @runtime_checkable
 class PhotoStorage(Protocol):
-    """Photo storage contract implemented by native filesystem and static-web stores."""
+    """Media storage contract implemented by native filesystem and static-web stores."""
 
     def save_photo(self, source_path: Path | str, tasting_id: str) -> str: ...
     def save_photo_bytes(self, data: bytes, filename: str, tasting_id: str) -> str: ...
+    def save_logo(self, source_path: Path | str, roaster_id: str) -> str: ...
+    def save_logo_bytes(self, data: bytes, filename: str, roaster_id: str) -> str: ...
     def read_photo_bytes(self, rel_path: str | None) -> bytes | None: ...
     def resolve_photo_path(self, rel_path: str | None) -> Path | None: ...
     def delete_photo(self, rel_path: str | None) -> bool: ...
@@ -80,7 +95,7 @@ class PhotoStorage(Protocol):
 
 
 class AppStorage:
-    """Manages local SQLite path and app-owned tasting photos."""
+    """Manages local SQLite path and app-owned tasting photos and roaster logos."""
 
     def __init__(self, root_dir: Path | str | None = None) -> None:
         self.root_dir = resolve_app_data_dir(root_dir)
@@ -93,49 +108,80 @@ class AppStorage:
     def photos_dir(self) -> Path:
         return self.root_dir / PHOTOS_DIR_NAME
 
+    @property
+    def logos_dir(self) -> Path:
+        return self.root_dir / LOGOS_DIR_NAME
+
     def ensure_dirs(self) -> None:
         self.root_dir.mkdir(parents=True, exist_ok=True)
         self.photos_dir.mkdir(parents=True, exist_ok=True)
+        self.logos_dir.mkdir(parents=True, exist_ok=True)
+
+    def _save_file(self, source_path: Path | str, dir_name: str, cleaned_id: str) -> str:
+        src = Path(source_path).expanduser()
+        if not src.is_file():
+            raise FileNotFoundError(f"Photo file not found: {src}")
+
+        ext = validate_photo_extension(src)
+
+        self.ensure_dirs()
+        rel_path = f"{dir_name}/{cleaned_id}{ext}"
+        dest = self.root_dir / rel_path
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        return rel_path
+
+    def _save_bytes(self, data: bytes, filename: str, dir_name: str, cleaned_id: str) -> str:
+        if not data:
+            raise ValueError("Selected photo is empty.")
+
+        ext = validate_photo_extension(filename)
+
+        self.ensure_dirs()
+        rel_path = f"{dir_name}/{cleaned_id}{ext}"
+        dest = self.root_dir / rel_path
+        dest.write_bytes(data)
+        return rel_path
 
     def save_photo(self, source_path: Path | str, tasting_id: str) -> str:
         """Copy an image file into photos/<tasting-id>.<ext> and return its relative path."""
         src = Path(source_path).expanduser()
         if not src.is_file():
             raise FileNotFoundError(f"Photo file not found: {src}")
-
         cleaned_id = validate_tasting_id(tasting_id)
-        ext = validate_photo_extension(src)
-
-        self.ensure_dirs()
-        rel_path = f"{PHOTOS_DIR_NAME}/{cleaned_id}{ext}"
-        dest = self.root_dir / rel_path
-        if src.resolve() != dest.resolve():
-            shutil.copy2(src, dest)
-        return rel_path
+        return self._save_file(src, PHOTOS_DIR_NAME, cleaned_id)
 
     def save_photo_bytes(self, data: bytes, filename: str, tasting_id: str) -> str:
         """Write raw image bytes into photos/<tasting-id>.<ext> and return its relative path."""
         if not data:
             raise ValueError("Selected photo is empty.")
-
         cleaned_id = validate_tasting_id(tasting_id)
-        ext = validate_photo_extension(filename)
+        return self._save_bytes(data, filename, PHOTOS_DIR_NAME, cleaned_id)
 
-        self.ensure_dirs()
-        rel_path = f"{PHOTOS_DIR_NAME}/{cleaned_id}{ext}"
-        dest = self.root_dir / rel_path
-        dest.write_bytes(data)
-        return rel_path
+    def save_logo(self, source_path: Path | str, roaster_id: str) -> str:
+        """Copy a roaster logo into logos/<roaster-id>.<ext> and return its relative path."""
+        src = Path(source_path).expanduser()
+        if not src.is_file():
+            raise FileNotFoundError(f"Photo file not found: {src}")
+        cleaned_id = validate_roaster_id(roaster_id)
+        return self._save_file(src, LOGOS_DIR_NAME, cleaned_id)
+
+    def save_logo_bytes(self, data: bytes, filename: str, roaster_id: str) -> str:
+        """Write raw logo bytes into logos/<roaster-id>.<ext> and return its relative path."""
+        if not data:
+            raise ValueError("Selected photo is empty.")
+        cleaned_id = validate_roaster_id(roaster_id)
+        return self._save_bytes(data, filename, LOGOS_DIR_NAME, cleaned_id)
 
     def read_photo_bytes(self, rel_path: str | None) -> bytes | None:
-        """Read stored photo bytes from disk if the relative path exists."""
+        """Read stored media bytes from disk if the relative path exists."""
         path = self.resolve_photo_path(rel_path)
         if path is None or not path.is_file():
             return None
         return path.read_bytes()
 
     def resolve_photo_path(self, rel_path: str | None) -> Path | None:
-        """Safely resolve a stored relative photo path under root_dir."""
+        """Safely resolve a stored relative media path under root_dir."""
         if not is_safe_photo_rel_path(rel_path) or rel_path is None:
             return None
 
@@ -149,7 +195,7 @@ class AppStorage:
         return resolved
 
     def delete_photo(self, rel_path: str | None) -> bool:
-        """Remove a stored photo file if present; return True if a file was deleted."""
+        """Remove a stored media file if present; return True if a file was deleted."""
         path = self.resolve_photo_path(rel_path)
         if path is None or not path.is_file():
             return False
@@ -157,7 +203,7 @@ class AppStorage:
         return True
 
     def cleanup_photos(self, rel_paths: Iterable[str | None]) -> int:
-        """Delete multiple stored photo files and return how many were removed."""
+        """Delete multiple stored media files and return how many were removed."""
         removed = 0
         for rel_path in rel_paths:
             if self.delete_photo(rel_path):
@@ -165,7 +211,7 @@ class AppStorage:
         return removed
 
     async def persist_photo(self, rel_path: str, data: bytes) -> None:
-        """No-op on native runtimes because photo bytes are already saved to disk."""
+        """No-op on native runtimes because media bytes are already saved to disk."""
         return None
 
     async def remove_persisted_photos(self, rel_paths: Iterable[str | None]) -> None:

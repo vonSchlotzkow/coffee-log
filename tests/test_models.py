@@ -4,14 +4,72 @@ from typing import Any, cast
 
 import pytest
 
-from coffeelog.models import Coffee, FlavourSelection, TastingEntry
+from coffeelog.models import (
+    PROCESS_METHODS,
+    Coffee,
+    FlavourSelection,
+    Origin,
+    Roaster,
+    TastingEntry,
+)
 
 
-def test_coffee_strips_whitespace_and_normalizes_optionals() -> None:
-    coffee = Coffee(name="  Worka Sakaro  ", roaster="  ", origin=" Ethiopia ")
+def test_roaster_strips_whitespace_and_requires_name() -> None:
+    roaster = Roaster(
+        name="  Bonanza Coffee  ",
+        location="  Berlin, Germany ",
+        logo_rel_path="  ",
+        website=" https://bonanzacoffee.de ",
+        notes="   ",
+    )
+    assert roaster.name == "Bonanza Coffee"
+    assert roaster.location == "Berlin, Germany"
+    assert roaster.logo_rel_path is None
+    assert roaster.website == "https://bonanzacoffee.de"
+    assert roaster.notes is None
+
+    with pytest.raises(ValueError, match="Roaster name"):
+        Roaster(name="   ")
+
+
+def test_origin_strips_whitespace_computes_display_label_and_requires_country() -> None:
+    coarse = Origin(country="  Colombia  ", region="   ")
+    assert coarse.country == "Colombia"
+    assert coarse.region is None
+    assert coarse.display_label == "Colombia"
+
+    detailed = Origin(
+        country=" Ethiopia ",
+        region=" Yirgacheffe ",
+        producer=" Worka Sakaro ",
+        altitude=" 1950-2100m ",
+    )
+    assert detailed.display_label == "Ethiopia · Yirgacheffe · Worka Sakaro"
+    assert detailed.altitude == "1950-2100m"
+
+    with pytest.raises(ValueError, match="Origin country"):
+        Origin(country="  ")
+
+
+def test_coffee_strips_whitespace_normalizes_optionals_and_dedupes_origins() -> None:
+    coffee = Coffee(
+        name="  Worka Sakaro  ",
+        roaster_id="  roaster-1  ",
+        origin_ids=(" origin-1 ", "", "origin-2", "origin-1", "   "),
+        process="  Anaerobic  ",
+        notes="   ",
+    )
     assert coffee.name == "Worka Sakaro"
-    assert coffee.roaster is None
-    assert coffee.origin == "Ethiopia"
+    assert coffee.roaster_id == "roaster-1"
+    assert coffee.origin_ids == ("origin-1", "origin-2")
+    assert coffee.process == "Anaerobic"
+    assert coffee.notes is None
+    assert "Anaerobic" in PROCESS_METHODS
+    assert "Washed" in PROCESS_METHODS
+
+    blank_refs = Coffee(name="Mystery Blend", roaster_id="   ")
+    assert blank_refs.roaster_id is None
+    assert blank_refs.origin_ids == ()
 
 
 def test_coffee_requires_name() -> None:
